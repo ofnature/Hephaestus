@@ -159,6 +159,10 @@ public sealed class CraftingLogWindow : Window
             settings.MedicineHq = medicine.Hq;
             Save(recipeId, settings);
         }
+
+        // A pick that nothing will act on must say so (the user's roommate, 2026-11-30: "the auto food and potion didn't work").
+        if ((settings.FoodItemId != 0 || settings.MedicineItemId != 0) && !_config.Queue.FoodPotionUpkeep)
+            ImGui.TextColored(HephaestusTheme.StatusYellow, "Upkeep is off (Settings > Queue): nothing is used.");
     }
 
     private void DrawSolverOptions(uint recipeId)

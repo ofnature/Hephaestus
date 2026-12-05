@@ -126,6 +126,9 @@ public sealed class MainWindow : Window
     /// <summary>The vendor guide's Status line (a seller picked in the Vendor Location window), for the Debug page.</summary>
     public Func<string> VendorGuideStatus { get; set; } = () => "off";
 
+    /// <summary>What the food / medicine upkeep last used.</summary>
+    public Func<string> UpkeepStatus { get; set; } = () => "off";
+
     /// <summary>The special merchants' catalog's Status line, for the Debug page.</summary>
     public Func<string> SpecialVendorStatus { get; set; } = () => "off";
 
@@ -738,12 +741,17 @@ public sealed class MainWindow : Window
                 _saveConfig();
             }
 
+            var upkeep = _config.Queue.FoodPotionUpkeep;
+            if (queue.Toggle("Food / medicine upkeep", "Before a craft, eats the food and uses the medicine picked for its recipe in the crafting-log window, when the buff is missing or about to run out. The character stands up for it (the log closes and reopens). Out of it: the run stops and says so - in the queue the item is flagged and the next one goes on. In a Cosmic mission the character is never stood up for it, and a mission goes on without rather than stop.", ref upkeep))
+            {
+                _config.Queue.FoodPotionUpkeep = upkeep;
+                _saveConfig();
+            }
+
             ImGui.BeginDisabled();
             var autoRepair = _config.Queue.AutoRepair;
-            var upkeep = _config.Queue.FoodPotionUpkeep;
             var extraction = _config.Queue.MateriaExtraction;
             queue.Toggle("Auto-repair", null, ref autoRepair);
-            queue.Toggle("Food / potion upkeep", null, ref upkeep);
             queue.Toggle("Materia extraction", null, ref extraction);
             ImGui.EndDisabled();
             queue.Note("Not built yet — the queue pauses instead.");
@@ -875,6 +883,7 @@ public sealed class MainWindow : Window
                 ImGui.SetTooltip("Reads where vendors stand from the game data, on a background thread (~0.6 s, ~170 MB measured outside the game).\nOnly reads files. If the game hitches or memory climbs when you press this, tell me — that is what this button is for.");
         }
         StatusLine("Vendor guide", VendorGuideStatus());
+        StatusLine("Food / medicine upkeep", UpkeepStatus());
         StatusLine("Special merchants", SpecialVendorStatus());
         StatusLine("Edge dock", DockStatus());
         StatusLine("IPC", string.Join(", ", HephaestusIpc.Gates));

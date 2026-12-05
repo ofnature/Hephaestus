@@ -179,7 +179,10 @@ public sealed class QueueSettings
     /// <summary>Self-repair with Dark Matter, else a same-zone mender; pause only if neither works.</summary>
     public bool AutoRepair { get; set; } = true;
 
-    /// <summary>Re-apply the list's food/potion before a craft the buff would not outlast.</summary>
+    /// <summary>
+    /// Before a craft, use the food and medicine picked for its recipe (<see cref="RecipeSettings"/>) when the buff
+    /// is missing or about to run out (CraftRun's upkeep step). Built 2026-11-30; a setting nothing read before that.
+    /// </summary>
     public bool FoodPotionUpkeep { get; set; } = true;
 
     /// <summary>Extract materia from fully spiritbonded gear between crafts.</summary>

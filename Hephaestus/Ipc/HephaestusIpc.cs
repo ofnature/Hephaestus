@@ -89,6 +89,11 @@ namespace Hephaestus.Ipc;
 /// (<c>QueueSettings.GearConditionThresholdPercent</c>, 20% unless the player moved it): a request made on worn
 /// gear still returns true - the run BEGAN - and halts at once without pressing Synthesize; <c>IsBusy</c> falls,
 /// and the status reads <c>RunHalt = "GearGate"</c>, <c>CanResume = true</c>, with the gear and the gate in percent.
+/// FOOD AND MEDICINE (2026-11-30): where the player picked one for a recipe, every craft of it - whoever asked -
+/// uses it first when its buff is missing; a run that cannot (none left, or the game will not take it) halts as
+/// <c>RunHalt = "Consumable"</c>, resumable. NOT in the Cosmic Crafting Log: there the character is never stood
+/// up for it and the run goes on without rather than halt - a meal is only eaten there while the character is on
+/// their feet, which is before a mission's first synthesis.
 /// <b><c>Hephaestus.GetVersion</c></b> → <c>string</c>.
 /// </para>
 ///

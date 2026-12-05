@@ -87,6 +87,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
 
     // Outer loop: one recipe x N from the crafting log.
     private readonly CraftingLogGame _craftingLog;
+    private readonly UpkeepGame _upkeep;
     private readonly CraftRun _run = new();
     private CraftRunObservation _observation;
 
@@ -145,6 +146,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         _retainers = new CharacterRetainers(new RetainerIndexStore(configDirectory));
         _retainerWatcher = new RetainerWatcher(_retainers, log);
         _craftingLog = new CraftingLogGame(gameGui, condition, dataManager);
+        _upkeep = new UpkeepGame(objectTable, condition, dataManager, log);
         _jobs = new JobSwitchGame(objectTable, condition, dataManager, log);
         _recipes = new RecipeInfoReader(dataManager);
         _companyCraftReader = new CompanyCraftReader(dataManager);
@@ -318,6 +320,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
             () => _account.GrandCompany);
         _windowSystem.AddWindow(vendorWindow);
         _mainWindow.VendorGuideStatus = () => _vendorGuide.Status;
+        _mainWindow.UpkeepStatus = () => _config.Queue.FoodPotionUpkeep ? _upkeep.Status : "off (Settings > Queue)";
         _mainWindow.SpecialVendorStatus = () => specialVendors.Status;
         _vendorMenu = new VendorContextMenu(
             contextMenu, gameGui, vendors, specialVendors,
@@ -500,6 +503,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         foreach (var item in list.Items)
         {
             if (item.IsRunnable && _recipes.Read(item.RecipeId) is { } info && info.JobId == job
+                && !UpkeepPending(item.RecipeId)
                 && _setupReader.RequestFor(item.RecipeId) is { } request)
                 requests.Add((request, info.Name));
         }
@@ -508,7 +512,8 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         {
             foreach (var subCraft in _materials.Plan(list.Items, job).SubCrafts)
             {
-                if (subCraft.Recipe.JobId == job && _setupReader.RequestFor(subCraft.Recipe.RecipeId) is { } request)
+                if (subCraft.Recipe.JobId == job && !UpkeepPending(subCraft.Recipe.RecipeId)
+                    && _setupReader.RequestFor(subCraft.Recipe.RecipeId) is { } request)
                     requests.Add((request, subCraft.Recipe.Name));
             }
         }
@@ -531,8 +536,14 @@ public sealed class HephaestusPlugin : IDalamudPlugin
     private void TickRun(DateTime now)
     {
         var wasActive = _run.Active;
+        // Here and not where the log is observed: the queue may have started this run a moment ago, in this same
+        // frame, and its first tick must already know about the food - it may press Synthesize.
+        _observation = WithUpkeep(_observation);
         var command = _run.Tick(_observation, now);
-        _craftingLog.Execute(command, _run.RecipeId);
+        if (command is CraftRunCommand.UseFood or CraftRunCommand.UseMedicine)
+            UseConsumable(command == CraftRunCommand.UseMedicine);
+        else
+            _craftingLog.Execute(command, _run.RecipeId);
 
         // A run ending is the one thing an unattended box has to say out loud — Stop included,
         // since the same line confirms the click landed.
@@ -547,6 +558,50 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         // The Craft All control lives inside the log, so it exists exactly while the log does.
         _craftAllOverlay.IsOpen = _observation.LogOpen;
     }
+
+    /// <summary>The food and medicine picked for a recipe in the crafting-log window; null when upkeep is off or none is picked.</summary>
+    private RecipeSettings? UpkeepFor(uint recipeId)
+        => _config.Queue.FoodPotionUpkeep && _config.Recipes.TryGetValue(recipeId, out var recipe)
+           && (recipe.FoodItemId != 0 || recipe.MedicineItemId != 0)
+            ? recipe
+            : null;
+
+    /// <summary>
+    /// What the run needs to know to keep the recipe's food and medicine up - read only while it is getting a craft
+    /// ready, the one moment it can act on it.
+    /// </summary>
+    private CraftRunObservation WithUpkeep(CraftRunObservation observation)
+    {
+        if (_run.Phase != CraftRunPhase.Preparing || UpkeepFor(_run.RecipeId) is not { } recipe)
+            return observation;
+
+        return observation with
+        {
+            Food = _upkeep.Read(recipe.FoodItemId, recipe.FoodHq, medicine: false),
+            Medicine = _upkeep.Read(recipe.MedicineItemId, recipe.MedicineHq, medicine: true),
+            InStance = _upkeep.InStance,
+        };
+    }
+
+    private void UseConsumable(bool medicine)
+    {
+        if (UpkeepFor(_run.RecipeId) is not { } recipe)
+            return;
+
+        if (medicine)
+            _upkeep.Use(recipe.MedicineItemId, recipe.MedicineHq, medicine: true);
+        else
+            _upkeep.Use(recipe.FoodItemId, recipe.FoodHq, medicine: false);
+    }
+
+    /// <summary>
+    /// The recipe's food or medicine is still to be taken, so the stats now are not the ones it will be made at: a
+    /// rotation planned ahead of time would be planned for the wrong crafter, and planned again at the craft.
+    /// </summary>
+    private bool UpkeepPending(uint recipeId)
+        => UpkeepFor(recipeId) is { } recipe
+           && (_upkeep.Read(recipe.FoodItemId, recipe.FoodHq, medicine: false).Due
+               || _upkeep.Read(recipe.MedicineItemId, recipe.MedicineHq, medicine: true).Due);
 
     /// <summary>
     /// Is the craft about to start one of many? Time decides in bulk crafting; a one-off is made quality first

@@ -791,6 +791,8 @@ public sealed class QueueRun
                 return Skip(item, "the crafting log would not open the recipe — not unlocked?");
             case CraftRunHalt.MaterialChoice:
                 return Skip(item, MaterialChoice(obs));
+            case CraftRunHalt.Consumable:
+                return Skip(item, Consumable(obs)); // its food or medicine: another item may ask for none, or for one that is there
 
             // Something that needs a person: stop here, resumable.
             default:
@@ -837,6 +839,8 @@ public sealed class QueueRun
                 return GiveUp("the crafting log would not open the recipe — not unlocked?");
             case CraftRunHalt.MaterialChoice:
                 return GiveUp(MaterialChoice(obs));
+            case CraftRunHalt.Consumable:
+                return GiveUp(Consumable(obs));
 
             default:
                 Halt(obs.RunStatus);
@@ -935,6 +939,9 @@ public sealed class QueueRun
 
     private static string MaterialChoice(in QueueObservation obs)
         => obs.RunHaltReason.Length > 0 ? obs.RunHaltReason : "a piece of gear it uses up has to be chosen by hand";
+
+    private static string Consumable(in QueueObservation obs)
+        => obs.RunHaltReason.Length > 0 ? obs.RunHaltReason : "the food or medicine its recipe asks for could not be used";
 
     private RecipeInfo? Info(uint recipeId)
     {

@@ -255,6 +255,9 @@ public sealed unsafe class CraftingLogGame
             case CraftRunCommand.PressSynthesize:
                 PressSynthesize();
                 break;
+            case CraftRunCommand.LeaveStance:
+                CloseLog(); // closing the log is how the stance is left; the food itself is the plugin's (UpkeepGame)
+                break;
         }
     }
 

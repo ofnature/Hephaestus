@@ -2,6 +2,20 @@ using System;
 
 namespace Hephaestus.Features.Crafting;
 
+/// <summary>
+/// One consumable - the food, or the medicine - the recipe in hand asks for, as the game shows it right now.
+/// </summary>
+/// <param name="Wanted">The recipe names one and upkeep is on. False = nothing to do about it.</param>
+/// <param name="Name">For the status line and a halt's reason.</param>
+/// <param name="Active">ITS buff is on the character - this item at this quality, not just any meal.</param>
+/// <param name="SecondsLeft">Of that buff; 0 without it.</param>
+/// <param name="InBags">How many of it the bags hold.</param>
+public readonly record struct ConsumableState(bool Wanted, string Name, bool Active, float SecondsLeft, int InBags)
+{
+    /// <summary>It should be used before the next synthesis is started.</summary>
+    public bool Due => Wanted && (!Active || SecondsLeft < CraftRun.UpkeepMarginSeconds);
+}
+
 /// <summary>What the game looks like right now, as far as a craft run cares. Built each tick by the adapter.</summary>
 /// <param name="LogOpen">The crafting log (RecipeNote) is visible and ready.</param>
 /// <param name="SelectedRecipeId">Recipe selected in the log; 0 when none or its data is not ready.</param>
@@ -21,6 +35,9 @@ namespace Hephaestus.Features.Crafting;
 /// The open log is the COSMIC Crafting Log (a Cosmic Exploration mission). A mission may take the item the moment it is
 /// made (a Master mission scores it at once), so there the bags cannot be the only witness of a finished craft.
 /// </param>
+/// <param name="Food">The recipe's food (see <see cref="ConsumableState"/>); default = none asked for.</param>
+/// <param name="Medicine">The recipe's medicine.</param>
+/// <param name="InStance">The character is in the crafting stance (kneeling): the game takes no item there.</param>
 public readonly record struct CraftRunObservation(
     bool LogOpen,
     uint SelectedRecipeId,
@@ -36,7 +53,10 @@ public readonly record struct CraftRunObservation(
     bool GearMaterialUnselected = false,
     string? GearMaterialRefusal = null,
     int ResultItemHqCount = 0,
-    bool CosmicLog = false);
+    bool CosmicLog = false,
+    ConsumableState Food = default,
+    ConsumableState Medicine = default,
+    bool InStance = false);
 
 /// <summary>The one thing the adapter should do this tick.</summary>
 public enum CraftRunCommand
@@ -48,6 +68,15 @@ public enum CraftRunCommand
     /// <summary>Choose the copy of a piece of gear the recipe uses up: open the row's picker, then take an entry.</summary>
     ChooseGearMaterial,
     PressSynthesize,
+
+    /// <summary>Close the log to leave the crafting stance: the game takes no item while the character kneels.</summary>
+    LeaveStance,
+
+    /// <summary>Eat the recipe's food.</summary>
+    UseFood,
+
+    /// <summary>Use the recipe's medicine.</summary>
+    UseMedicine,
 }
 
 public enum CraftRunPhase
@@ -101,6 +130,9 @@ public enum CraftRunHalt
     /// <summary>A piece of gear the recipe uses up cannot safely be chosen for the player (materia on it, a gearset's last copy).</summary>
     MaterialChoice,
 
+    /// <summary>The food or medicine the recipe asks for is not there to use, or the game would not take it.</summary>
+    Consumable,
+
     InternalError,
 }
 
@@ -141,6 +173,21 @@ public sealed class CraftRun
     /// <summary>The same command issued this many times with nothing changing means we are stuck.</summary>
     public const int MaxRepeats = 8;
 
+    /// <summary>
+    /// A buff with less than this left is renewed before the next synthesis. Small on purpose: a craft keeps the
+    /// stats it started with, so the buff only has to be there when Synthesize is pressed (Artisan renews at 10 s).
+    /// </summary>
+    public const float UpkeepMarginSeconds = 15;
+
+    /// <summary>After an item is used nothing else is pressed for this long (Daedalus's Crucible meals: 3 s).</summary>
+    public static readonly TimeSpan ConsumableWait = TimeSpan.FromSeconds(3);
+
+    /// <summary>Presses of one consumable that changed nothing before giving up on it.</summary>
+    public const int MaxConsumableTries = 2;
+
+    /// <summary>How long standing up from the crafting stance may take once the log is closed.</summary>
+    public static readonly TimeSpan StandTimeout = TimeSpan.FromSeconds(15);
+
     private CraftRunSettings _settings;
     private DateTime _nextCommandAt;
     private DateTime _deadline;
@@ -155,6 +202,15 @@ public sealed class CraftRun
     private int _lastMaxProgress;
     private int _lastDurability;
     private string? _stopAfterCraft; // the reason, once someone asked to stop after the synthesis in progress
+
+    // Upkeep. "Settled" = this run stops asking about that consumable: it was used and the game shows no buff we
+    // recognise (never a second one), or - in a Cosmic mission - it could not be had and the mission goes on without.
+    private bool _foodSettled;
+    private bool _medicineSettled;
+    private CraftRunCommand _useCommand;
+    private int _useTries;
+    private int _bagsAtUse;
+    private DateTime _standDeadline;
 
     public CraftRunPhase Phase { get; private set; } = CraftRunPhase.Idle;
 
@@ -284,6 +340,11 @@ public sealed class CraftRun
         _failedStarts = 0;
         _consecutiveFailures = 0;
         _stopAfterCraft = null;
+        _foodSettled = false;
+        _medicineSettled = false;
+        _useCommand = CraftRunCommand.None;
+        _useTries = 0;
+        _standDeadline = default;
         EnterPreparing();
     }
 
@@ -335,6 +396,10 @@ public sealed class CraftRun
         if (now < _nextCommandAt)
             return CraftRunCommand.None;
 
+        // The food and medicine the recipe asks for, before the craft that would start without them.
+        if (TickUpkeep(obs, now) is { } upkeep)
+            return upkeep;
+
         if (!obs.LogOpen || obs.SelectedRecipeId != RecipeId)
             return Issue(CraftRunCommand.OpenRecipe, now);
 
@@ -377,6 +442,120 @@ public sealed class CraftRun
         }
 
         return command;
+    }
+
+    /// <summary>
+    /// Food, then medicine: used when the recipe asks for one and its buff is missing or about to run out. The game
+    /// takes no item in the crafting stance, so a kneeling character is stood up first (the log is closed; the
+    /// ordinary steps reopen it) - but only once the log has said there is something to craft.
+    /// IN A COSMIC MISSION nothing here stops or stalls the run: the character is not stood up and a consumable that
+    /// cannot be had is gone without - a mission is on the clock, and its materials are the mission's own.
+    /// Anywhere else a consumable that cannot be used halts the run: the player asked for it, and the materials are theirs.
+    /// </summary>
+    /// <returns>The answer for this tick, or null when upkeep has nothing to do in it.</returns>
+    private CraftRunCommand? TickUpkeep(in CraftRunObservation obs, DateTime now)
+    {
+        var use = !_foodSettled && obs.Food.Due ? CraftRunCommand.UseFood
+            : !_medicineSettled && obs.Medicine.Due ? CraftRunCommand.UseMedicine
+            : CraftRunCommand.None;
+        if (use == CraftRunCommand.None)
+        {
+            _useCommand = CraftRunCommand.None;
+            _standDeadline = default;
+            return null;
+        }
+
+        var food = use == CraftRunCommand.UseFood;
+        var state = food ? obs.Food : obs.Medicine;
+
+        // Our last press took one out of the bags and the game still shows no buff we know as its own: it WAS used.
+        // Never a second one - whatever is wrong is in how the buff is read, and the bags are not the place to find out.
+        if (_useCommand == use && state.InBags < _bagsAtUse)
+        {
+            Settle(food);
+            Status = $"{state.Name} was used, but the game does not show its buff as expected — carrying on";
+            return TickUpkeep(obs, now);
+        }
+
+        if (state.InBags <= 0)
+        {
+            if (_cosmic)
+            {
+                Settle(food);
+                return TickUpkeep(obs, now);
+            }
+
+            Halt(CraftRunHalt.Consumable, $"out of {state.Name} — restock it or clear it in the recipe's settings, then resume");
+            return CraftRunCommand.None;
+        }
+
+        if (obs.InStance)
+        {
+            if (_cosmic)
+                return null; // not settled: it is used the moment the character is seen standing
+
+            if (!obs.LogOpen)
+            {
+                // The log is closed and the character is still getting up.
+                if (_standDeadline == default)
+                    _standDeadline = now + StandTimeout;
+                if (now > _standDeadline)
+                    Halt(CraftRunHalt.Consumable, $"could not leave the crafting stance to use {state.Name}");
+                else
+                    Status = $"Standing up to use {state.Name}";
+                return CraftRunCommand.None;
+            }
+
+            // Kneeling in the log: what the log says about the materials comes first.
+            if (obs.SelectedRecipeId != RecipeId || obs.Craftable <= 0)
+                return null;
+
+            var leave = Issue(CraftRunCommand.LeaveStance, now);
+            if (leave == CraftRunCommand.LeaveStance)
+            {
+                _standDeadline = now + StandTimeout;
+                Status = $"Leaving the crafting stance to use {state.Name}";
+            }
+
+            return leave;
+        }
+
+        _standDeadline = default;
+        if (_useCommand != use)
+        {
+            _useCommand = use;
+            _useTries = 0;
+        }
+
+        if (_useTries >= MaxConsumableTries)
+        {
+            _useCommand = CraftRunCommand.None;
+            if (_cosmic)
+            {
+                Settle(food);
+                return TickUpkeep(obs, now);
+            }
+
+            Halt(CraftRunHalt.Consumable, $"could not use {state.Name} — the game would not take it");
+            return CraftRunCommand.None;
+        }
+
+        _useTries++;
+        _bagsAtUse = state.InBags;
+        _lastCommand = use;
+        _repeats = 1;
+        _nextCommandAt = now + ConsumableWait;
+        Status = food ? $"Eating {state.Name}" : $"Using {state.Name}";
+        return use;
+    }
+
+    private void Settle(bool food)
+    {
+        if (food)
+            _foodSettled = true;
+        else
+            _medicineSettled = true;
+        _useCommand = CraftRunCommand.None;
     }
 
     private CraftRunCommand TickStarting(in CraftRunObservation obs, DateTime now)
@@ -483,8 +662,9 @@ public sealed class CraftRun
 
         if (_repeats > MaxRepeats)
         {
-            Halt(CraftRunHalt.LogUnresponsive, command switch
+            Halt(command == CraftRunCommand.LeaveStance ? CraftRunHalt.Consumable : CraftRunHalt.LogUnresponsive, command switch
             {
+                CraftRunCommand.LeaveStance => "the crafting log would not close, to eat or use medicine",
                 CraftRunCommand.OpenRecipe => "could not open the recipe in the crafting log",
                 CraftRunCommand.AssignIngredients => "could not assign materials",
                 CraftRunCommand.ChooseGearMaterial => "could not choose the gear it uses up as a material — the log's picker did not take it",

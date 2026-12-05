@@ -198,6 +198,7 @@ public class QueueRunTests
     [InlineData(CraftRunHalt.FailedRepeatedly, "failing")]
     [InlineData(CraftRunHalt.WouldNotStart, "would not start")]
     [InlineData(CraftRunHalt.LogUnresponsive, "would not open")]
+    [InlineData(CraftRunHalt.Consumable, "food or medicine")]
     public void AProblemWithOneItem_FlagsIt_AndTheQueueCarriesOn(CraftRunHalt halt, string expectedReason)
     {
         var queue = Queue();

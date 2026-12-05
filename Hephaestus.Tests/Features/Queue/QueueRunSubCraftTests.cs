@@ -158,6 +158,7 @@ public class QueueRunSubCraftTests
     [InlineData(CraftRunHalt.FailedRepeatedly, "the synthesis kept failing")]
     [InlineData(CraftRunHalt.WouldNotStart, "would not start")]
     [InlineData(CraftRunHalt.LogUnresponsive, "would not open the recipe")]
+    [InlineData(CraftRunHalt.Consumable, "food or medicine")]
     public void ASubCraftThatWillNotRun_IsNotAskedForAgain_AndTheEntrySaysWhy(CraftRunHalt halt, string expected)
     {
         _held[Ore] = 50;
