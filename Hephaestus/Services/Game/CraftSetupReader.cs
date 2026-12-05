@@ -95,14 +95,24 @@ public sealed unsafe class CraftSetupReader
             var baseProgress = CraftParameters.ComputeBaseProgress(craftsmanship, level, table.ClassJobLevel, table.ProgressDivider, table.ProgressModifier);
             var baseQuality = CraftParameters.ComputeBaseQuality(control, level, table.ClassJobLevel, table.QualityDivider, table.QualityModifier);
 
+            // An item quality does nothing for has no quality bar as far as the solver goes: the planner, the live
+            // evaluator and the cache key all see a craft that is its progress alone (see QualityWorth).
+            var expertMade = MadeByExpertSolver(recipe);
+            var maxQuality = !expertMade && QualityGainsNothing(recipe, level, playerState) ? 0 : snapshot.MaxQuality;
+            var initialQuality = snapshot.StepIndex <= 1 ? Math.Min(snapshot.Quality, maxQuality) : 0; // at step 1, quality IS what the HQ materials gave
+
+            // [SUPERSEDED 2026-12-05 by maxQuality — the bar of an item that cannot be high quality was filled all the same]
+            // var parameters = new CraftParameters(
+            //     snapshot.MaxCp, snapshot.MaxDurability, snapshot.MaxProgress, snapshot.MaxQuality,
+            //     baseProgress, baseQuality, level, allowed);
             var parameters = new CraftParameters(
-                snapshot.MaxCp, snapshot.MaxDurability, snapshot.MaxProgress, snapshot.MaxQuality,
+                snapshot.MaxCp, snapshot.MaxDurability, snapshot.MaxProgress, maxQuality,
                 baseProgress, baseQuality, level, allowed);
 
             var request = new BaselineRequest(
                 RecipeLevel: (int)table.RowId,
                 MaxProgress: snapshot.MaxProgress,
-                MaxQuality: snapshot.MaxQuality,
+                MaxQuality: maxQuality,
                 MaxDurability: snapshot.MaxDurability,
                 Expert: expert,
                 JobLevel: level,
@@ -111,7 +121,7 @@ public sealed unsafe class CraftSetupReader
                 Craftsmanship: craftsmanship,
                 Control: control,
                 MaxCp: snapshot.MaxCp,
-                InitialQuality: snapshot.StepIndex <= 1 ? snapshot.Quality : 0, // at step 1, quality IS what the HQ materials gave
+                InitialQuality: initialQuality,
                 Manipulation: manipulation,
                 HeartAndSoul: heartAndSoul,
                 QuickInnovation: quickInnovation,
@@ -123,7 +133,7 @@ public sealed unsafe class CraftSetupReader
             // waited 50 s of the mission's clock for a rotation that could not fill the bar, then were made for the
             // full bar and not for their ratings - 42% and 78% where the top rating stands at 85%).
             ExpertProblem? problem = null;
-            if (MadeByExpertSolver(recipe))
+            if (expertMade)
             {
                 var duty = snapshot.DutyAction;
                 parameters = parameters with
@@ -150,7 +160,7 @@ public sealed unsafe class CraftSetupReader
             {
                 tight = new ExpertProblem(
                     ItemName(recipe, snapshot.RecipeId), parameters with { SplendorousTools = HoldsSplendorousTool() }, conditionsFlag,
-                    snapshot.StepIndex <= 1 ? snapshot.Quality : 0, snapshot.MaxQuality,
+                    initialQuality, maxQuality,
                     TimeValue: _bulk() ? ExpertTuningBook.BulkTimeValue : 0,
                     ByHqChance: recipe.CanHq); // short of the full bar it is still worth its HQ chance
             }
@@ -167,6 +177,17 @@ public sealed unsafe class CraftSetupReader
     {
         var name = recipe.ItemResult.ValueNullable?.Name.ExtractText();
         return string.IsNullOrEmpty(name) ? $"recipe {recipeId}" : name;
+    }
+
+    /// <summary>
+    /// Quality does nothing for this item, for this character, now (<see cref="QualityWorth"/>). The level cap is the
+    /// game's own word for this account; one that cannot be read counts as "still gaining experience" - quality is made.
+    /// </summary>
+    private static bool QualityGainsNothing(in Recipe recipe, int level, PlayerState* playerState)
+    {
+        var collectable = recipe.CollectableMetadataKey != 0 || recipe.ItemResult.ValueNullable is { AlwaysCollectable: true };
+        int cap = playerState->MaxLevel;
+        return QualityWorth.Nothing(recipe.CanHq, (int)recipe.RequiredQuality, collectable, gainsExperience: cap <= 0 || level < cap);
     }
 
     /// <summary>The expert solver makes it, with no rotation planned first: the game's Expert recipes and Cosmic rated items.</summary>
@@ -263,7 +284,7 @@ public sealed unsafe class CraftSetupReader
             var control = playerState->Attributes[ControlAttribute];
             var maxCp = (int)player.MaxCp;
             var maxProgress = table.Difficulty * recipe.DifficultyFactor / 100;
-            var maxQuality = (int)(table.Quality * recipe.QualityFactor / 100);
+            var maxQuality = QualityGainsNothing(recipe, level, playerState) ? 0 : (int)(table.Quality * recipe.QualityFactor / 100);
             var maxDurability = table.Durability * recipe.DurabilityFactor / 100;
             if (craftsmanship <= 0 || control <= 0 || maxCp <= 0 || maxProgress <= 0)
                 return null;

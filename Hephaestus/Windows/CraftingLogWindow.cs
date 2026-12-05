@@ -103,6 +103,14 @@ public sealed class CraftingLogWindow : Window
         if (_outcomeFor(recipeId) is not { } outcome || outcome.Crafts == 0)
             return;
 
+        // "0% HQ — 0 of 210 crafts" reads as 210 failures on an item that has no high quality (the user's Magitek Repair Materials).
+        if (!rated && !_game.CanBeHq(recipeId))
+        {
+            HephaestusTheme.SectionLabel("Made");
+            HephaestusTheme.Text($"{outcome.Crafts} crafts — this item has no high quality", HephaestusTheme.TextSecondary);
+            return;
+        }
+
         var pct = (int)(100L * outcome.Hq / outcome.Crafts);
         HephaestusTheme.SectionLabel(rated ? "Top rating" : "HQ rate");
         HephaestusTheme.Text(

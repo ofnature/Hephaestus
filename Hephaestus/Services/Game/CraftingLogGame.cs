@@ -194,6 +194,9 @@ public sealed unsafe class CraftingLogGame
         => _data.GetExcelSheet<Recipe>().GetRowOrDefault(recipeId)?.ItemResult.ValueNullable?.Name.ExtractText()
            ?? $"recipe {recipeId}";
 
+    /// <summary>False = the item has no high quality at all; a recipe that cannot be read counts as one that has.</summary>
+    public bool CanBeHq(uint recipeId) => _data.GetExcelSheet<Recipe>().GetRowOrDefault(recipeId)?.CanHq ?? true;
+
     /// <summary>NQ + HQ of an item in the bags (a crystal: from its own container). 0 when the bags cannot be read.</summary>
     public int HeldInBags(uint itemId)
     {
