@@ -24,20 +24,37 @@ public static class ExpertTuner
     /// <summary>The <see cref="ExpertSearch.Value"/> of each craft: problem by problem, seed by seed.</summary>
     /// <param name="timeValue">Scored collectables: what a second is worth, in points (see <see cref="SearchSettings.TimeValue"/>).</param>
     /// <param name="dutyUses">Uses of the problem's duty action each craft is lent; -1 = what <see cref="Knob.DutyUses"/> says.</param>
-    /// <param name="threads">Most threads to use; 0 = all of them. The plugin never passes 0: the game needs its cores.</param>
+    /// <param name="threads">
+    /// Most threads to use; 0 = all of them, as they come (tests, benches). The plugin never passes 0: the game needs
+    /// its cores, and inside its process these threads run at below-normal priority, as the planner's do (2026-12-01).
+    /// The scores are the same whatever the number: every craft has its own seed.
+    /// </param>
     public static double[] Scores(
         IReadOnlyList<ExpertProblem> problems, ExpertTuning tuning, int firstSeed, int crafts,
         double timeValue = 0, int dutyUses = 0, int threads = 0, CancellationToken cancel = default)
     {
         var scores = new double[problems.Count * crafts];
         var options = new ParallelOptions { MaxDegreeOfParallelism = threads > 0 ? threads : -1, CancellationToken = cancel };
-        Parallel.For(0, scores.Length, options, i =>
-        {
-            var problem = problems[i / crafts];
-            var uses = problem.Duty is null ? 0 : dutyUses < 0 ? tuning[Knob.DutyUses] : dutyUses;
-            var result = ExpertPlayer.Play(problem, tuning, firstSeed + i % crafts, dutyUses: uses);
-            scores[i] = ExpertSearch.Value(problem, result.Final, result.Quarters, timeValue);
-        });
+        Parallel.For(
+            0, scores.Length, options,
+            () =>
+            {
+                // Once per worker, not once per craft: a craft is over in well under a millisecond.
+                var thread = Thread.CurrentThread;
+                var priority = thread.Priority;
+                if (threads > 0)
+                    thread.Priority = ThreadPriority.BelowNormal;
+                return priority;
+            },
+            (i, _, priority) =>
+            {
+                var problem = problems[i / crafts];
+                var uses = problem.Duty is null ? 0 : dutyUses < 0 ? tuning[Knob.DutyUses] : dutyUses;
+                var result = ExpertPlayer.Play(problem, tuning, firstSeed + i % crafts, dutyUses: uses);
+                scores[i] = ExpertSearch.Value(problem, result.Final, result.Quarters, timeValue);
+                return priority;
+            },
+            priority => Thread.CurrentThread.Priority = priority);
         return scores;
     }
 

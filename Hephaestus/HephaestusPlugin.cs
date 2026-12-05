@@ -100,6 +100,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
     private readonly JobChange _jobChange = new();
     private readonly GearFloor _gearFloor = new();
     private readonly ExpertTuningBook _expertTuning;
+    private readonly PlanningTurn _planningTurn = new();
     private readonly PlannerRunner _planner;
     private readonly CraftSetupReader _setupReader;
     private readonly MaterialPlanner _materials;
@@ -201,7 +202,10 @@ public sealed class HephaestusPlugin : IDalamudPlugin
 
         // One cache for both planners (their keys differ): two instances would race on the same file.
         var baselineCache = new BaselineCache(configDirectory);
-        int RaphaelThreads() => _config.Solver.RaphaelThreads > 0 ? _config.Solver.RaphaelThreads : Math.Max(1, Environment.ProcessorCount / 2);
+        // [SUPERSEDED 2026-12-01 by SolverThreads — half the LOGICAL cores is every physical core of a processor with two threads a core]
+        // int RaphaelThreads() => _config.Solver.RaphaelThreads > 0 ? _config.Solver.RaphaelThreads : Math.Max(1, Environment.ProcessorCount / 2);
+        var physicalCores = CpuCores.Physical();
+        int RaphaelThreads() => SolverThreads.Planning(_config.Solver.RaphaelThreads, Environment.ProcessorCount, physicalCores);
         var raphael = new RaphaelRunner(
             pluginInterface.AssemblyLocation.Directory?.FullName ?? string.Empty,
             baselineCache,
@@ -211,7 +215,8 @@ public sealed class HephaestusPlugin : IDalamudPlugin
             log.Warning("Hephaestus: raphael-cli was not found next to the plugin — our own planner plans the rotations instead");
 
         // Rotations for ordinary recipes: our own planner unless Settings ask for Raphael (and it is there to ask).
-        _planner = new PlannerRunner(baselineCache, RaphaelThreads, message => log.Info("Hephaestus planner: {0}", message));
+        // Game clients on one PC take turns at it: the same rotations, one client after the other.
+        _planner = new PlannerRunner(baselineCache, RaphaelThreads, message => log.Info("Hephaestus planner: {0}", message), turn: _planningTurn.Take);
         System.Threading.Tasks.Task<IReadOnlyList<Features.Crafting.Simulation.CraftAction>?> Plan(BaselineRequest request)
             => _config.Solver.Planner == PlanSource.Raphael && raphael.Available ? raphael.SolveAsync(request) : _planner.SolveAsync(request);
 
@@ -228,7 +233,9 @@ public sealed class HephaestusPlugin : IDalamudPlugin
             },
             expert: problem => new ExpertAdvisor(
                 problem,
-                _expertTuning.For(problem, _config.Solver.ExpertTuning, threads: Math.Max(1, Environment.ProcessorCount / 4)),
+                // [SUPERSEDED 2026-12-01 by SolverThreads.Tuning — the tuning follows the thread setting too, and is never wider than it was]
+                // _expertTuning.For(problem, _config.Solver.ExpertTuning, threads: Math.Max(1, Environment.ProcessorCount / 4)),
+                _expertTuning.For(problem, _config.Solver.ExpertTuning, threads: SolverThreads.Tuning(RaphaelThreads(), Environment.ProcessorCount)),
                 _config.Solver.ExpertFutures > 0
                     ? new SearchSettings(
                         Samples: Math.Clamp(_config.Solver.ExpertFutures, 32, 512),
@@ -321,6 +328,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         _windowSystem.AddWindow(vendorWindow);
         _mainWindow.VendorGuideStatus = () => _vendorGuide.Status;
         _mainWindow.UpkeepStatus = () => _config.Queue.FoodPotionUpkeep ? _upkeep.Status : "off (Settings > Queue)";
+        _mainWindow.PlanningTurnStatus = () => _planningTurn.Status;
         _mainWindow.SpecialVendorStatus = () => specialVendors.Status;
         _vendorMenu = new VendorContextMenu(
             contextMenu, gameGui, vendors, specialVendors,
@@ -367,6 +375,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         _vendorGuide.Clear(); // leave no merchant outlined by a plugin that is gone
         _dockLayout.Dispose();
         _ipc.Dispose();
+        _planningTurn.Dispose(); // nobody waits for a turn on a plugin that is gone
     }
 
     private void OnFrameworkUpdate(IFramework framework)

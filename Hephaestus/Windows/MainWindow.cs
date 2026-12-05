@@ -129,6 +129,9 @@ public sealed class MainWindow : Window
     /// <summary>What the food / medicine upkeep last used.</summary>
     public Func<string> UpkeepStatus { get; set; } = () => "off";
 
+    /// <summary>Whose turn it is to plan, among the game clients of this PC.</summary>
+    public Func<string> PlanningTurnStatus { get; set; } = () => "off";
+
     /// <summary>The special merchants' catalog's Status line, for the Debug page.</summary>
     public Func<string> SpecialVendorStatus { get; set; } = () => "off";
 
@@ -781,7 +784,7 @@ public sealed class MainWindow : Window
             }
 
             var threads = _config.Solver.RaphaelThreads;
-            solver.Row("Raphael threads (0 = half the cores)", "Used once per new recipe/stat combination; after that the baseline comes from the on-disk cache. Keep it low when several clients craft on one machine.", 90f, () =>
+            solver.Row("Solver threads (0 = half the physical cores)", "For planning a new recipe's rotation and for tuning the expert solver: once per new recipe/stat combination, then the answer is kept. Fewer threads give the same answer, a little later, and a cooler processor. Game clients on one PC take turns planning.", 90f, () =>
             {
                 ImGui.SetNextItemWidth(90f);
                 if (ImGui.InputInt("##threads", ref threads)) { _config.Solver.RaphaelThreads = Math.Clamp(threads, 0, 64); _saveConfig(); }
@@ -868,6 +871,7 @@ public sealed class MainWindow : Window
         StatusLine("Solver", _config.Solver.Enabled ? _solverStatus() : "off — switched off in Settings");
         StatusLine("Expert solver", _expertStatus());
         StatusLine("Planner", _plannerStatus());
+        StatusLine("Planning turn", PlanningTurnStatus());
         StatusLine("Raphael", _raphaelStatus());
         StatusLine("Raphael warm-up", _warmupStatus());
         StatusLine("Vendor trip", _desk.BuyStatus);

@@ -102,4 +102,22 @@ public class RotationPlannerTests
 
         Assert.Equal(first.Actions, second.Actions);
     }
+
+    /// <summary>
+    /// The thread setting decides WHEN a rotation arrives, never which one (2026-12-01: the load on the processor may
+    /// be lowered, the solver's answers may not change). Every run has its own seed, so the count cannot matter.
+    /// </summary>
+    [Fact]
+    public void Polishing_GivesTheSameRotation_WhateverTheThreads()
+    {
+        var scenario = VersusScenarios.Named("Gemdraught770-Solid-HqMats");
+        var rough = RotationPlanner.Solve(scenario.Parameters, scenario.InitialQuality, scenario.TargetQuality, Small);
+        RotationPlan On(int threads)
+            => PlanPolisher.Polish(scenario.Parameters, scenario.InitialQuality, scenario.TargetQuality, rough.Actions, 20_000, restarts: 2, threads: threads);
+
+        var one = On(1);
+
+        Assert.Equal(one.Actions, On(3).Actions);
+        Assert.Equal(one.Actions, On(0).Actions); // all of them, as the tests and benches run it
+    }
 }

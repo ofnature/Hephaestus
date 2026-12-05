@@ -231,8 +231,9 @@ public sealed class SolverTuning
     public bool PreSolveQueue { get; set; } = true;
 
     /// <summary>
-    /// Threads for the Raphael baseline solve. 0 = half the machine's cores: several game clients
-    /// may be solving at the same moment, and none of them should starve the game.
+    /// Threads for planning a rotation (our own planner and raphael-cli) and, since 2026-12-01, for tuning
+    /// the expert solver. 0 = half the machine's PHYSICAL cores (<c>SolverThreads</c>): the width decides
+    /// when an answer arrives, never what it is. The name is the saved one - it stays.
     /// </summary>
     public int RaphaelThreads { get; set; }
 

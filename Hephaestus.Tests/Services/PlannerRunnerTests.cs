@@ -109,6 +109,53 @@ public sealed class PlannerRunnerTests : IDisposable
         Assert.Contains("nothing better", same.Status);
     }
 
+    private sealed class Turn(List<string> log, string name) : IDisposable
+    {
+        public void Dispose() => log.Add($"{name} given back");
+    }
+
+    /// <summary>Game clients on one PC take turns: a first rotation asks as work a craft waits for, its polish as work nothing waits for.</summary>
+    [Fact]
+    public async Task EachStage_TakesItsTurn_AndGivesItBack()
+    {
+        var log = new List<string>();
+        var runner = new PlannerRunner(new BaselineCache(_directory), () => 1,
+            plan: (_, _) =>
+            {
+                log.Add("planned");
+                return Reaching(CraftAction.MuscleMemory, CraftAction.CarefulSynthesis);
+            },
+            deepen: (_, first, _) =>
+            {
+                log.Add("polished");
+                return first;
+            },
+            turn: urgent =>
+            {
+                var name = urgent ? "first rotation" : "polish";
+                log.Add($"{name} asked");
+                return new Turn(log, name);
+            });
+
+        await runner.SolveAsync(Request);
+        await runner.Deepening;
+
+        Assert.Equal(
+            new[] { "first rotation asked", "planned", "first rotation given back", "polish asked", "polished", "polish given back" },
+            log);
+    }
+
+    [Fact]
+    public async Task WithoutATurn_ARotationIsPlannedAllTheSame()
+    {
+        var runner = new PlannerRunner(new BaselineCache(_directory), () => 1,
+            plan: (_, _) => Reaching(CraftAction.MuscleMemory), deepen: (_, first, _) => first, turn: _ => null);
+
+        Assert.Equal(new[] { CraftAction.MuscleMemory }, await runner.SolveAsync(Request));
+        await runner.Deepening;
+        Assert.Contains("nothing better", runner.Status);
+    }
+
     [Fact]
     public async Task OurRotations_AndRaphaels_LiveSideBySideInOneCache()
     {

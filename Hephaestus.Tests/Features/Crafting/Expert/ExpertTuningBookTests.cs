@@ -24,6 +24,23 @@ public class ExpertTuningBookTests
         Assert.Equal("defaults", ExpertTuningBook.Preset(other).Changes());
     }
 
+    /// <summary>
+    /// The thread setting decides WHEN a tuning lands, never what it finds (2026-12-01): the scores it is judged on
+    /// are the same craft by craft, on one thread, on three at below-normal priority, or on all of them.
+    /// </summary>
+    [Fact]
+    public void TheScores_AreTheSame_WhateverTheThreads()
+    {
+        var problems = new[] { Biocoke };
+        double[] On(int threads) => ExpertTuner.Scores(problems, ExpertTuningBook.Preset(Biocoke), 1, 120, ExpertTuningBook.TimeValue, dutyUses: 1, threads: threads);
+
+        var one = On(1);
+
+        Assert.Equal(one, On(3));
+        Assert.Equal(one, On(0));
+        Assert.Equal(ThreadPriority.Normal, Thread.CurrentThread.Priority); // a borrowed thread is handed back as it came
+    }
+
     [Fact]
     public void WithTuningOff_ThePresetIsPlayed_AndNothingRuns()
     {

@@ -17,6 +17,8 @@ namespace Hephaestus.Services;
 /// IN TWO STAGES: the first answer goes to the craft in hand and into the cache; a deeper polish of it
 /// then runs on in the background and replaces the cached rotation when it finds a better one - the
 /// next craft of the recipe gets that.
+/// SEVERAL GAME CLIENTS ON ONE PC take turns at it (<see cref="PlanningTurn"/>, 2026-12-01): the same
+/// rotations, one client after the other instead of all at once.
 ///
 /// Pure CPU and no game access: nothing here runs on, or waits for, the framework thread.
 /// </summary>
@@ -27,19 +29,25 @@ public sealed class PlannerRunner
     private readonly Func<BaselineRequest, int, RotationPlan> _plan;
     private readonly Func<BaselineRequest, RotationPlan, int, RotationPlan>? _deepen;
     private readonly Action<string>? _log;
+    private readonly Func<bool, IDisposable?>? _turn;
     private readonly Dictionary<string, Task<IReadOnlyList<CraftAction>?>> _inFlight = new();
     private readonly object _gate = new();
 
     /// <param name="threads">Threads a search may take. Several game clients may be planning at once - do not take every core.</param>
     /// <param name="plan">The planner itself; tests pass a stand-in.</param>
     /// <param name="deepen">The deeper polish of a first answer; with a stand-in planner and none given, there is no second stage.</param>
+    /// <param name="turn">
+    /// Waits for this client's turn among the game clients of one PC (true = a craft is waiting for the work) and
+    /// answers with the turn to give back, or null to go ahead without one. None given = nobody takes turns.
+    /// </param>
     public PlannerRunner(
         BaselineCache cache, Func<int> threads, Action<string>? log = null, Func<BaselineRequest, int, RotationPlan>? plan = null,
-        Func<BaselineRequest, RotationPlan, int, RotationPlan>? deepen = null)
+        Func<BaselineRequest, RotationPlan, int, RotationPlan>? deepen = null, Func<bool, IDisposable?>? turn = null)
     {
         _cache = cache;
         _threads = threads;
         _log = log;
+        _turn = turn;
         _plan = plan ?? ((request, count) => OwnPlan.Solve(request, count));
         _deepen = deepen ?? (plan is null ? (request, first, count) => OwnPlan.Deepen(request, first, count) : null);
     }
@@ -79,10 +87,17 @@ public sealed class PlannerRunner
     private IReadOnlyList<CraftAction>? Solve(BaselineRequest request, string key)
     {
         var timer = Stopwatch.StartNew();
-        Status = "Planning a rotation…";
+        Status = _turn is null ? "Planning a rotation…" : "Planning a rotation (after any other game client that is planning)…";
         try
         {
-            var plan = _plan(request, Math.Max(1, _threads()));
+            RotationPlan plan;
+            using (_turn?.Invoke(true))
+            {
+                timer.Restart(); // the seconds reported are the planning, not the wait for a turn
+                Status = "Planning a rotation…";
+                plan = _plan(request, Math.Max(1, _threads()));
+            }
+
             if (!plan.Completed || plan.Actions.Length == 0)
             {
                 Status = "No rotation that finishes the item was found.";
@@ -112,7 +127,13 @@ public sealed class PlannerRunner
         var timer = Stopwatch.StartNew();
         try
         {
-            var deep = _deepen!(request, first, Math.Max(1, _threads()));
+            RotationPlan deep;
+            using (_turn?.Invoke(false))
+            {
+                timer.Restart();
+                deep = _deepen!(request, first, Math.Max(1, _threads()));
+            }
+
             if (!deep.Completed || deep.Actions.Length == 0 || ReferenceEquals(deep, first) || !RotationPlanner.Better(deep, first))
             {
                 Status = $"A deeper look found nothing better than the {first.Steps} steps ({timer.Elapsed.TotalSeconds:0.0}s).";
