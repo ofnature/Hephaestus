@@ -292,9 +292,29 @@ public sealed class MainWindow : Window
         HephaestusTheme.SectionLabel("Sourcing");
         HephaestusTheme.VSpace(2f);
 
+        // What the plan counts on from OUTSIDE the bags is not "in your bags" (the user, 2026-12-05: 139 of 146 craftable,
+        // "Short 0", "it doesn't say what" - the plan was counting on 7 Dark Matter Clusters a retainer held).
+        if (_plan.Withdrawals.Count > 0 || _plan.ChestWithdrawals.Count > 0)
+        {
+            HephaestusTheme.Text("Not in your bags, but held elsewhere (as last seen):", HephaestusTheme.StatusYellow);
+            foreach (var withdrawal in _plan.ChestWithdrawals)
+                HephaestusTheme.Text($"   {withdrawal.Quantity} × {withdrawal.Name}  —  in the company chest", HephaestusTheme.TextSecondary);
+            foreach (var withdrawal in _plan.Withdrawals)
+                HephaestusTheme.Text($"   {withdrawal.Quantity} × {withdrawal.Name}  —  on your retainers", HephaestusTheme.TextSecondary);
+
+            HephaestusTheme.TextWrapped(_config.AutoSourcingFor(_account.LocalContentId, _account.IsFreeTrial)
+                ? "Automatic sourcing is on for this character: the queue fetches these itself before it crafts."
+                : "Automatic sourcing is off for this character: the queue makes what your bags cover, then flags the entry. Fetch them from the Queue page, or by hand.", HephaestusTheme.StatusGrey);
+            if (GhostButton("Open the plan")) _page = MainPage.Queue;
+            HephaestusTheme.VSpace(4f);
+        }
+
+        // [SUPERSEDED 2026-12-05 — true only when nothing is to be withdrawn either]
+        // if (_plan.Shortfalls.Count == 0)
         if (_plan.Shortfalls.Count == 0)
         {
-            HephaestusTheme.Text("Everything the queue needs is in your bags.", HephaestusTheme.TextSecondary);
+            if (_plan.Withdrawals.Count == 0 && _plan.ChestWithdrawals.Count == 0)
+                HephaestusTheme.Text("Everything the queue needs is in your bags.", HephaestusTheme.TextSecondary);
         }
         else
         {
@@ -420,7 +440,9 @@ public sealed class MainWindow : Window
         StatRow(
             ("In queue", list.Items.Count.ToString(), $"{jobs} recipes", HephaestusTheme.AccentGold),
             ("Crafted", $"{crafted} / {total}", total == 0 ? "—" : $"{100 * crafted / total}%", HephaestusTheme.AccentGold),
-            ("Short", _plan.Shortfalls.Count.ToString(), "needs sourcing", HephaestusTheme.AccentAmber),
+            // [SUPERSEDED 2026-12-05 — it read 0 while the plan counted on a retainer for what the bags lacked]
+            // ("Short", _plan.Shortfalls.Count.ToString(), "needs sourcing", HephaestusTheme.AccentAmber),
+            ("Short", (_plan.Shortfalls.Count + _plan.Withdrawals.Count + _plan.ChestWithdrawals.Count).ToString(), "not in your bags", HephaestusTheme.AccentAmber),
             ("Current job", job, "crafting class", HephaestusTheme.AccentGold));
     }
 
