@@ -14,6 +14,7 @@ public class SupplyListTests
     private const uint RareDrop = 4;
     private const uint Ingot = 100;
     private const uint Lumber = 101;
+    private const uint Gemsap = 107;
 
     private static readonly RecipeInfo[] AllRecipes =
     {
@@ -21,6 +22,9 @@ public class SupplyListTests
         new(21, Carpenter, "Maple Lumber", Lumber, new RecipeInput[] { new(Log, 3) }),
         new(24, Carpenter, "Maple Shield", 104, new RecipeInput[] { new(Ingot, 2), new(Lumber, 1) }),
         new(25, Carpenter, "Trophy", 105, new RecipeInput[] { new(Lumber, 1), new(RareDrop, 1) }),
+        new(26, Blacksmith, "Medal", 106, new RecipeInput[] { new(Ore, 3), new(RareDrop, 1) }),
+        new(27, Carpenter, "Gemsap", Gemsap, new RecipeInput[] { new(Log, 1), new(RareDrop, 1) }),
+        new(28, Carpenter, "Hood", 108, new RecipeInput[] { new(Gemsap, 2), new(RareDrop, 1) }),
     };
 
     private readonly Dictionary<uint, int> _held = new() { [Shard] = 99 };
@@ -121,5 +125,80 @@ public class SupplyListTests
         var rare = Assert.Single(buy.Unobtainable);
         Assert.Equal((RareDrop, "Rare Drop", 2), (rare.ItemId, rare.Name, rare.Missing));
         Assert.Same(buy.Unobtainable, gather.Unobtainable);
+    }
+
+    /// <summary>
+    /// The roommate took his materials off a retainer (2026-12-05) and the tab went on naming them: an unobtainable
+    /// line follows the bags like any other, and is done once they hold it.
+    /// </summary>
+    [Fact]
+    public void WhatIsUnobtainable_FollowsTheBags_AndIsDoneOnceHeld()
+    {
+        var (_, gather) = Make(Entry(25, 2));
+        var rare = Assert.Single(gather.Unobtainable);
+        Assert.Equal((2, 0, 2, false), (rare.Needed, rare.InBags, rare.Missing, rare.Done));
+
+        _held[RareDrop] = 1;
+        gather.RefreshBags(item => _held.GetValueOrDefault(item));
+        Assert.Equal((1, false), (rare.Missing, rare.Done));
+
+        _held[RareDrop] = 2;
+        gather.RefreshBags(item => _held.GetValueOrDefault(item));
+        Assert.True(rare.Done);
+    }
+
+    /// <summary>
+    /// The user's Magitek Repair Materials (2026-12-05: "the send to gathering list isnt working"): the crafts wanted
+    /// Earth Crystals Demeter could gather AND Dark Matter Clusters nothing here supplies. The queue's own plan
+    /// fetches nothing towards a craft it cannot finish - so the gather list came out empty and there was nothing to
+    /// send. A list is for a person, who gets the clusters by hand: it names everything the WHOLE queue is short of.
+    /// </summary>
+    [Fact]
+    public void WhatCanBeGathered_IsListed_EvenWhenAnotherMaterialOfTheCraftIsUnobtainable()
+    {
+        var (_, gather) = Make(Entry(25, 2)); // 2 lumber = 6 logs; the 2 rare drops come from nowhere
+
+        var logs = Assert.Single(gather.Lines);
+        Assert.Equal((Log, 6, 6), (logs.ItemId, logs.Needed, logs.Missing));
+        Assert.Equal(2, Assert.Single(gather.Unobtainable).Missing);
+        Assert.Equal(new[] { (Log, 6) }, gather.Outstanding().Select(f => (f.ItemId, f.Target)));
+    }
+
+    [Fact]
+    public void WhatIsSold_IsListed_EvenWhenAnotherMaterialOfTheCraftIsUnobtainable()
+    {
+        _held[Ore] = 2;
+
+        var (buy, _) = Make(Entry(26, 2)); // 6 ore, 2 held; the 2 rare drops come from nowhere
+
+        var ore = Assert.Single(buy.Lines);
+        Assert.Equal((Ore, 6, 4), (ore.ItemId, ore.Needed, ore.Missing));
+        Assert.Equal(2, Assert.Single(buy.Unobtainable).Missing);
+    }
+
+    /// <summary>
+    /// The roommate's Courtly Lover's Hood of Casting (same day): Eucalyptus sits inside a sub-craft (the Gemsap)
+    /// beside an aethersand nothing here supplies, and the hood wants that sand again itself. The Eucalyptus is listed.
+    /// </summary>
+    [Fact]
+    public void WhatCanBeGathered_IsListed_FromInsideASubCraftThatIsHeldUpToo()
+    {
+        var (_, gather) = Make(Entry(28, 1)); // 2 gemsap = 2 logs + 2 rare drops; the hood itself 1 more
+
+        Assert.Equal((Log, 2), (Assert.Single(gather.Lines).ItemId, gather.Lines[0].Needed));
+        Assert.Equal(3, Assert.Single(gather.Unobtainable).Missing);
+        Assert.Equal(2, Assert.Single(gather.Intermediates, i => i.ItemId == Gemsap).Quantity);
+    }
+
+    /// <summary>Part of an entry can be finished from the bags: the list still covers all of it, once.</summary>
+    [Fact]
+    public void AnEntryHalfCovered_IsListedWhole()
+    {
+        _held[RareDrop] = 1;
+
+        var (_, gather) = Make(Entry(25, 3)); // 3 lumber = 9 logs; 1 rare drop held, 2 short
+
+        Assert.Equal(9, Assert.Single(gather.Lines).Needed);
+        Assert.Equal(2, Assert.Single(gather.Unobtainable).Missing);
     }
 }

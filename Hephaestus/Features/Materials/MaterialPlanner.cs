@@ -152,9 +152,16 @@ public sealed class MaterialPlanner
     /// <param name="gathering">Count Odysseus's gatherer as a source — same caveat: only when it will really be asked.</param>
     /// <param name="retainers">Count what the retainer index says is held — same caveat: only when a trip will withdraw it.</param>
     /// <param name="chest">Count what the chest store says is on its pages — same caveat.</param>
+    /// <param name="wholeQueue">
+    /// For a list a PERSON fetches from (<see cref="SupplyList"/>, 2026-12-05): every entry is planned to its full
+    /// count, so what can be bought or gathered is named even for crafts another material holds up - the person
+    /// gets that one by hand. The safety rule is for what the queue does by ITSELF and stays the default.
+    /// <see cref="MaterialPlan.Achievable"/> is the same either way.
+    /// </param>
     public MaterialPlan Plan(
         IEnumerable<CraftListItem> entries, uint currentJob, IReadOnlyCollection<uint>? blockedRecipes = null,
-        VendorSupply? vendors = null, GatherSupply? gathering = null, RetainerSupply? retainers = null, ChestSupply? chest = null)
+        VendorSupply? vendors = null, GatherSupply? gathering = null, RetainerSupply? retainers = null, ChestSupply? chest = null,
+        bool wholeQueue = false)
     {
         var pass = new Pass(this, currentJob, blockedRecipes, vendors, gathering, retainers, chest);
         var achievable = new Dictionary<CraftListItem, int>();
@@ -184,10 +191,10 @@ public sealed class MaterialPlanner
             }
 
             achievable[entry] = count;
-            pass.Commit(info, count, entry);
+            pass.Commit(info, wholeQueue ? remaining : count, entry);
 
             // The rest is reported, not reserved: later entries may still use what it would have taken.
-            if (count < remaining)
+            if (!wholeQueue && count < remaining)
                 pass.ReportMissing(info, remaining - count, entry);
         }
 

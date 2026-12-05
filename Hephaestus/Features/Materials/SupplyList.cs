@@ -41,8 +41,10 @@ public sealed class SupplyLine
 /// </summary>
 public sealed record IntermediateLine(uint ItemId, string Name, int Quantity, IReadOnlyList<string> For);
 
-/// <summary>Something the queue needs that neither vendors nor gathering covers.</summary>
-public sealed record UnobtainableLine(uint ItemId, string Name, int Missing, IReadOnlyList<string> For);
+// [SUPERSEDED 2026-12-05 by SupplyLine — an unobtainable line follows the bags like any other: the roommate took
+// his materials off a retainer and the tab went on naming them until Refresh]
+// /// <summary>Something the queue needs that neither vendors nor gathering covers.</summary>
+// public sealed record UnobtainableLine(uint ItemId, string Name, int Missing, IReadOnlyList<string> For);
 
 /// <summary>
 /// A buy list or a gather list: a SNAPSHOT of what the queue needs from one source, made on request
@@ -54,6 +56,10 @@ public sealed record UnobtainableLine(uint ItemId, string Name, int Missing, IRe
 /// both claim the same shortfall: vendors first, gathering for what they cannot cover. Whatever the
 /// bags already hold counts first, however it got there — so sub-combines bought on the market board
 /// simply shrink the lists on the next Refresh (user, 2026-09-21: "follow the bags").
+///
+/// A list covers the WHOLE queue (2026-12-05), unlike the queue's own fetch: a material is listed even when
+/// another material of the same craft is unobtainable here - that one is named under Unobtainable, and a person
+/// gets it by hand (a retainer, the market board).
 /// </summary>
 public sealed class SupplyList
 {
@@ -63,8 +69,11 @@ public sealed class SupplyList
 
     public IReadOnlyList<SupplyLine> Lines { get; init; } = Array.Empty<SupplyLine>();
 
-    /// <summary>Short of these whatever happens: not held, not craftable, not sold (or not affordable), not gatherable.</summary>
-    public IReadOnlyList<UnobtainableLine> Unobtainable { get; init; } = Array.Empty<UnobtainableLine>();
+    /// <summary>
+    /// Short of these whatever happens: not held, not craftable, not sold (or not affordable), not gatherable.
+    /// Lines like the others, so "In bags" moves here too: fetched by hand, a line is done and no longer shown.
+    /// </summary>
+    public IReadOnlyList<SupplyLine> Unobtainable { get; init; } = Array.Empty<SupplyLine>();
 
     /// <summary>What the queue will craft on the way, as of this plan (and the materials above include theirs).</summary>
     public IReadOnlyList<IntermediateLine> Intermediates { get; init; } = Array.Empty<IntermediateLine>();
@@ -76,7 +85,7 @@ public sealed class SupplyList
 
     public void RefreshBags(Func<uint, int> held)
     {
-        foreach (var line in Lines)
+        foreach (var line in Lines.Concat(Unobtainable))
             line.InBags = Math.Max(0, held(line.ItemId));
     }
 
@@ -96,13 +105,16 @@ public sealed class SupplyList
             .Select(e => new CraftListItem { RecipeId = e.RecipeId, Quantity = e.Quantity, Crafted = e.Crafted })
             .ToList();
 
-        var plan = planner.Plan(open, currentJob, vendors: vendors, gathering: gathering);
+        // The whole queue, not only the crafts that can be finished: the user's Magitek Repair Materials
+        // (2026-12-05) wanted Earth Crystals AND Dark Matter Clusters nothing here supplies, and the gather list
+        // came out empty - nothing to send to Demeter. What is unobtainable is listed beside it, for the person.
+        var plan = planner.Plan(open, currentJob, vendors: vendors, gathering: gathering, wholeQueue: true);
 
         IReadOnlyList<string> NamesOf(IEnumerable<CraftListItem> byEntry) => byEntry.Select(e => recipeName(e.RecipeId)).Distinct().ToList();
 
         var buy = plan.Purchases.Select(p => Line(p.ItemId, p.Name, p.Quantity, p.UnitPrice, NamesOf(p.ByEntry.Keys))).ToList();
         var gather = plan.Gathers.Select(g => Line(g.ItemId, g.Name, g.Quantity, 0, NamesOf(g.ByEntry.Keys))).ToList();
-        var unobtainable = plan.Shortfalls.Select(s => new UnobtainableLine(s.ItemId, s.Name, s.Missing, NamesOf(s.ByEntry.Keys))).ToList();
+        var unobtainable = plan.Shortfalls.Select(s => Line(s.ItemId, s.Name, s.Missing, 0, NamesOf(s.ByEntry.Keys))).ToList();
         var intermediates = plan.SubCrafts
             .Select(s => new IntermediateLine(s.Recipe.ResultItemId, s.Recipe.Name, s.Crafts * Math.Max(1, s.Recipe.Yield), NamesOf(s.For)))
             .ToList();

@@ -137,11 +137,13 @@ public sealed class DemeterGatherClient
         {
             var done = (_setList ??= _pluginInterface.GetIpcSubscriber<string, bool>("Demeter.Gather.SetList")).InvokeFunc(Request(items));
             Status = done ? $"Handed {items.Count} item(s) to Demeter — run the \"Hephaestus\" list from its gather window." : "Demeter refused the list — see Demeter's log";
+            _log.Information($"Hephaestus: {Status}");
             return done;
         }
         catch (Exception ex)
         {
             Status = $"Could not hand the list to Demeter ({ex.GetType().Name})";
+            _log.Warning(ex, "Hephaestus: handing the gather list to Demeter failed");
             return false;
         }
     }

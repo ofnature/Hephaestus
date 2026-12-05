@@ -122,14 +122,14 @@ internal static class SupplyListTab
 
     private static void DrawUnobtainable(SupplyDesk desk, SupplyList list)
     {
-        if (list.Unobtainable.Count == 0)
+        if (list.Unobtainable.All(l => l.Done))
             return;
 
         ImGui.Spacing();
         ImGui.TextColored(HephaestusTheme.StatusYellow, desk.FreeTrial
             ? "Not sold by a vendor (or not affordable) and not gatherable — the queue stays short of these:"
             : "Not sold by a vendor (or not affordable) and not gatherable — buy these on the market board yourself, then Refresh:");
-        foreach (var line in list.Unobtainable)
+        foreach (var line in list.Unobtainable.Where(l => !l.Done))
             ImGui.TextColored(HephaestusTheme.TextSecondary, $"   {line.Missing:N0} × {line.Name}  —  for {string.Join(", ", line.For)}");
     }
 
@@ -196,6 +196,7 @@ internal static class SupplyListTab
         {
             ImGui.SetTooltip(!desk.DemeterAvailable ? "Demeter is not loaded."
                 : !desk.CanHandOver ? "This Demeter cannot take a list without starting it (no Gather.SetList gate).\nAuto gather works."
+                : !desk.CanSend ? "Nothing on this list is left to gather."
                 : "Puts this list into Demeter's gather window as the \"Hephaestus\" list, without starting it.");
         }
 
