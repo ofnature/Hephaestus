@@ -17,6 +17,9 @@ public enum FetchKind
 
     /// <summary>Demeter's gatherer, over its <c>Demeter.Gather.*</c> gates (Odysseus's until 2026-10-22).</summary>
     Gather,
+
+    /// <summary>Orion's hunter, over its <c>Orion.Hunt.*</c> gates - <see cref="HuntTrip"/>: what a mob drops.</summary>
+    Hunt,
 }
 
 /// <summary>One item to fetch: bring the bag count up to <paramref name="Target"/>.</summary>
@@ -47,5 +50,12 @@ public sealed record GatherSupply(Func<uint, bool> CanGather);
 /// <summary>Something to gather — whatever vendors could not cover, exactly the live shortfall.</summary>
 public sealed record PlannedGather(uint ItemId, string Name, int Quantity, IReadOnlyDictionary<Queue.CraftListItem, int> ByEntry);
 
+/// <summary>Orion as a source of materials: what a mob drops and this character could hunt unattended.</summary>
+public sealed record HuntSupply(Func<uint, bool> CanHunt);
+
+/// <summary>Something to hunt - what neither vendors nor gathering cover, exactly the live shortfall.</summary>
+public sealed record PlannedHunt(uint ItemId, string Name, int Quantity, IReadOnlyDictionary<Queue.CraftListItem, int> ByEntry);
+
 /// <summary>The outside sources the queue may use on its own right now; either may be absent.</summary>
-public sealed record MaterialSources(VendorSupply? Vendors, GatherSupply? Gathering, RetainerSupply? Retainers = null, ChestSupply? Chest = null);
+public sealed record MaterialSources(
+    VendorSupply? Vendors, GatherSupply? Gathering, RetainerSupply? Retainers = null, ChestSupply? Chest = null, HuntSupply? Hunting = null);

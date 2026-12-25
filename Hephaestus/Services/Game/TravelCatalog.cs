@@ -34,7 +34,12 @@ public sealed unsafe class TravelCatalog
     private sealed record Row(uint Id, bool IsAetheryte, uint Territory, byte Group, uint PlaceNameId, Vector3? Position);
 
     /// <param name="currentTerritory">Where the character is: already on the right aethernet means one hop and no teleport.</param>
-    public TravelRoute? RouteTo(uint territory, Vector3 near, uint currentTerritory)
+    /// <param name="atAethernet">
+    /// The character stands at an aetheryte or shard. Only then is a hop alone a route: Lifestream takes no hop from
+    /// anywhere else (Grakur, 2026-12-20). Away from one, the route teleports to the city's own aetheryte first -
+    /// even when that lands in the zone the character is already in.
+    /// </param>
+    public TravelRoute? RouteTo(uint territory, Vector3 near, uint currentTerritory, bool atAethernet)
     {
         EnsureLoaded();
 
@@ -62,7 +67,9 @@ public sealed unsafe class TravelCatalog
         if (shard == null || shard.Group == 0)
             return null;
 
-        if (_groupByTerritory!.TryGetValue(currentTerritory, out var here) && here == shard.Group)
+        // [SUPERSEDED 2026-12-20 by the atAethernet test — a hop asked for from the middle of the city goes nowhere]
+        // if (_groupByTerritory!.TryGetValue(currentTerritory, out var here) && here == shard.Group)
+        if (atAethernet && _groupByTerritory!.TryGetValue(currentTerritory, out var here) && here == shard.Group)
             return new TravelRoute(0, currentTerritory, shard.PlaceNameId, territory);
 
         foreach (var row in _rows!)

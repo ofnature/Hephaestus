@@ -43,6 +43,40 @@ public class VendorTripTests
         Assert.False(trip.Active, "the trip never ended");
     }
 
+    /// <summary>
+    /// The user's Grakur (2026-12-23) stopped at the doorway of the Carpenters' Guild: near enough to the Ash Log
+    /// seller by a straight line, with the wall between, and the game refused the shop. Near is not there.
+    /// </summary>
+    [Fact]
+    public void ASellerNearButBehindAWall_IsWalkedUpTo_BeforeTheShopIsTried()
+    {
+        _world.Stand(Aistan, Here, new Vector3(4, 0, 0), stocks: Ore); // 4 y off: "arrived", by the ruler
+        _world.SeenWithin = 2f;
+
+        var trip = StartTrip(Want(Ore, target: 3));
+        RunToEnd(trip);
+
+        var walk = Assert.Single(_world.Walks);
+        Assert.Equal(VendorTrip.CloseReach, Vector3.Distance(walk, new Vector3(4, 0, 0)));
+        Assert.Equal(3, _world.Bags[Ore]);
+        Assert.Empty(trip.Notes);
+    }
+
+    /// <summary>The sight test can be wrong. Where the path ends near the seller, the shop is tried anyway - as it always was.</summary>
+    [Fact]
+    public void ASellerNeverInSight_IsStillTried_FromWhereThePathEnds()
+    {
+        _world.Stand(Aistan, Here, new Vector3(20, 0, 0), stocks: Ore);
+        _world.SeenWithin = 0f;
+
+        var trip = StartTrip(Want(Ore, target: 3));
+        RunToEnd(trip);
+
+        Assert.Single(_world.Walks);
+        Assert.Equal(3, _world.Bags[Ore]);
+        Assert.Empty(trip.Notes);
+    }
+
     [Fact]
     public void ASellerStandingNearby_IsWalkedTo_AndBoughtFrom_UpToTheBagCount()
     {
@@ -152,6 +186,44 @@ public class VendorTripTests
         Assert.Equal(12, _world.Bags[Ore]);
     }
 
+    /// <summary>
+    /// Grakur, 2026-12-20: in Ul'dah, away from any aetheryte, sent to the Steps of Thal for Copper Ore. Lifestream
+    /// takes an aethernet hop only from an aetheryte ("Destination could not be found (3)"), so the route goes by the
+    /// city's own aetheryte - and that teleport lands in the zone the character is already in.
+    /// </summary>
+    [Fact]
+    public void ATeleportIntoTheZoneWeAreAlreadyIn_IsStillMade_BeforeTheHop()
+    {
+        _world.Stand(Aistan, Thal, new Vector3(-34, 14, 96), stocks: Ore);
+        _world.Routes[Thal] = new TravelRoute(AetheryteId: 9, ArrivesIn: Here, AethernetPlaceNameId: 50, Territory: Thal);
+        _world.HopLandsIn[50] = Thal;
+
+        RunToEnd(StartTrip(Want(Ore, target: 12)));
+
+        Assert.Equal(new[] { "teleport 9", "hop 50" }, _world.Travels);
+        Assert.Equal(12, _world.Bags[Ore]);
+    }
+
+    /// <summary>
+    /// A hop Lifestream refuses leaves everything quiet. It waited 90 s a try before (Grakur, 2026-12-20: 4.5 minutes
+    /// standing in Ul'dah); now a few seconds of quiet is a refusal, and after the tries the next seller is taken.
+    /// </summary>
+    [Fact]
+    public void AHopThatIsRefused_IsRetriedWithinSeconds_ThenTheSellerIsStruckOff()
+    {
+        _world.Stand(Aistan, Thal, new Vector3(-34, 14, 96), stocks: Ore);
+        _world.Routes[Thal] = new TravelRoute(AetheryteId: 0, ArrivesIn: Here, AethernetPlaceNameId: 50, Territory: Thal);
+        _world.HopsLand = false;
+        var started = _now;
+
+        var trip = StartTrip(Want(Ore, 3));
+        RunToEnd(trip);
+
+        Assert.Equal(VendorTrip.MaxAttempts, _world.Hops.Count);
+        Assert.Contains("the aethernet hop never arrived", trip.Notes[Ore]);
+        Assert.True(_now - started < TimeSpan.FromSeconds(30), $"it took {(_now - started).TotalSeconds:0} s");
+    }
+
     [Fact]
     public void ASellerNearby_BeatsOneThatNeedsATeleport()
     {
@@ -190,7 +262,7 @@ public class VendorTripTests
         var trip = StartTrip(Want(Ore, target: 4));
         RunToEnd(trip);
 
-        Assert.Equal(new Vector3(5, 0, 0), _world.Walks[0] - new Vector3(VendorTrip.Reach, 0, 0)); // Aistan first...
+        Assert.Equal(new Vector3(5, 0, 0), _world.Walks[0] - new Vector3(VendorTrip.CloseReach, 0, 0)); // Aistan first...
         Assert.Equal(new uint[] { 9 }, _world.Teleports);                                      // ...then the teleport
         Assert.Equal(new[] { Fridurih.ShopId }, _world.ShopsOpened.Distinct());
         Assert.Equal(4, _world.Bags[Ore]);
@@ -330,10 +402,12 @@ public class VendorTripTests
         public HashSet<uint> Phased { get; } = new();
         public List<uint> Teleports { get; } = new();
         public List<uint> Hops { get; } = new();
+        public List<string> Travels { get; } = new();
         public List<(uint Item, int Count)> Purchases { get; } = new();
         public List<uint> ShopsOpened { get; } = new();
         public List<Vector3> Walks { get; } = new();
         public bool TeleportsLand { get; set; } = true;
+        public bool HopsLand { get; set; } = true;
         public bool CanMount { get; set; } = true;
         public bool Mounted { get; private set; }
         public int Mounts { get; private set; }
@@ -352,6 +426,12 @@ public class VendorTripTests
         public bool PlacesKnown { get; set; } = true;
         public bool CanWalk { get; set; } = true;
         public bool Walking => false;
+
+        /// <summary>A wall: the seller is seen only from this near. Everything is in sight by default.</summary>
+        public float SeenWithin { get; set; } = float.MaxValue;
+
+        public bool InSight(uint npc)
+            => SpawnedAt(npc) is not { } at || Vector3.Distance(PlayerPosition, at) <= SeenWithin;
 
         public void Stand(Seller seller, uint territory, Vector3 at, params uint[] stocks)
         {
@@ -379,6 +459,7 @@ public class VendorTripTests
         public bool Teleport(uint aetheryteId)
         {
             Teleports.Add(aetheryteId);
+            Travels.Add($"teleport {aetheryteId}");
             var route = Routes.Values.First(r => r.AetheryteId == aetheryteId);
             if (TeleportsLand)
             {
@@ -392,6 +473,9 @@ public class VendorTripTests
         public bool AethernetHop(uint placeNameId)
         {
             Hops.Add(placeNameId);
+            Travels.Add($"hop {placeNameId}");
+            if (!HopsLand)
+                return true; // Lifestream's answer to a hop it then refuses
             if (HopLandsIn.TryGetValue(placeNameId, out var territory))
                 Territory = territory;
             PlayerPosition = HopLandsAt.TryGetValue(placeNameId, out var at) ? at : new Vector3(400, 0, 400);

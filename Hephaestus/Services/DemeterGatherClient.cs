@@ -43,6 +43,7 @@ public sealed class DemeterGatherClient
     private ICallGateSubscriber<string, bool>? _setList;
     private ICallGateSubscriber<object?>? _stop;
     private ICallGateSubscriber<bool>? _isRunning;
+    private ICallGateSubscriber<bool>? _isBusy;
     private ICallGateSubscriber<string>? _status;
 
     private (bool Available, DateTime Until) _available;
@@ -77,6 +78,26 @@ public sealed class DemeterGatherClient
             }
 
             return _available.Available;
+        }
+    }
+
+    /// <summary>
+    /// Demeter has the character for ANY reason (<c>Demeter.IsBusy</c>) - a list the player started himself
+    /// included, which <see cref="Active"/> does not see. Asked before another character's request is
+    /// taken on: a fleet request must not cut into the player's own gathering. Unreadable = busy.
+    /// </summary>
+    public bool Busy
+    {
+        get
+        {
+            try
+            {
+                return (_isBusy ??= _pluginInterface.GetIpcSubscriber<bool>("Demeter.IsBusy")).InvokeFunc();
+            }
+            catch
+            {
+                return true;
+            }
         }
     }
 

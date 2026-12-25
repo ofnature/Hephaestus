@@ -64,6 +64,8 @@ public sealed class HephaestusPlugin : IDalamudPlugin
 
     // Buying (NPC vendors) and gathering (Demeter): the Buy/Gather List tabs, and the queue's own fetches.
     private readonly SupplyDesk _desk;
+    private readonly RelayClient _relay;
+    private readonly FleetGatherService _fleet;
 
     // What this character's retainers hold, learned from any retainer that gets opened.
     private readonly CharacterRetainers _retainers;
@@ -160,8 +162,11 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         _materials = new MaterialPlanner(
             _recipes.Read, _recipes.RecipesFor,
             recipe => _jobs.HasGearsetFor(recipe.JobId) && _jobs.LevelOf(recipe.JobId) >= recipe.JobLevel,
-            _craftingLog.HeldInBags, _recipes.ItemName);
-        var vendors = new VendorCatalog(dataManager, log);
+            _craftingLog.HeldInBags, _recipes.ItemName,
+            recipe => !_jobs.HasGearsetFor(recipe.JobId)
+                ? $"no gearset is saved for {_jobs.Abbreviation(recipe.JobId)}"
+                : $"{_jobs.Abbreviation(recipe.JobId)} is level {_jobs.LevelOf(recipe.JobId)}, the recipe needs {recipe.JobLevel}");
+        var vendors = new VendorCatalog(dataManager, FFXIVClientStructs.FFXIV.Client.Game.QuestManager.IsQuestComplete, log);
         var vendorLocations = new VendorLocations(dataManager, log);
         var travel = new TravelCatalog(dataManager, log);
         var nav = new NavClient(pluginInterface);
@@ -177,9 +182,13 @@ public sealed class HephaestusPlugin : IDalamudPlugin
             withdrew: (retainer, item, nq, hq) => _retainers.Index.Withdrew(retainer, item, nq, hq));
         var chestWorld = new ChestWorld(gameGui, objectTable, condition, commandManager, dataManager, _craftingLog, nav, lifestream, log);
         var chestTrip = new ChestTrip(chestWorld);
+        var demeter = new DemeterGatherClient(pluginInterface, log);
+        // What a mob drops: Orion hunts it, and the trip brings the character back to town (a bell plaza) after.
+        var orion = new OrionHuntClient(pluginInterface, log);
+        var huntTrip = new HuntTrip(new HuntWorld(orion, retainerWorld, condition));
         _desk = new SupplyDesk(
             _materials, _characterQueue, () => _jobs.CurrentJob, vendors, () => _craftingLog.HeldInBags(GilItemId),
-            new DemeterGatherClient(pluginInterface, log), trip, retainerTrip, _retainers,
+            demeter, orion, huntTrip, trip, retainerTrip, _retainers,
             new CharonRetainerClient(pluginInterface, log), () => retainerWorld.Roster,
             chestTrip, new CharonChestClient(pluginInterface, log), chestWorld.HeldOnPage, chestWorld.PageLoaded,
             queueBusy: QueueOrRunActive,
@@ -187,6 +196,20 @@ public sealed class HephaestusPlugin : IDalamudPlugin
             closeLog: _craftingLog.CloseLog,
             recipeName: id => _recipes.Read(id)?.Name ?? $"recipe {id}",
             freeTrial: () => _account.IsFreeTrial);
+
+        // Gathering by the fleet: this client asks the other paid characters on the LAN, and answers them.
+        _relay = new RelayClient(pluginInterface, log);
+        _fleet = new FleetGatherService(
+            _relay, demeter,
+            me: () => objectTable.LocalPlayer is { } player ? $"{player.Name.TextValue}@{player.HomeWorld.ValueNullable?.Name.ExtractText()}" : string.Empty,
+            freeTrial: () => _account.IsFreeTrial,
+            helpsFleet: () => _config.Characters.TryGetValue(_account.LocalContentId, out var character) && character.HelpFleetGather,
+            working: () => Working,
+            desk: _desk,
+            saddlebag: new SaddlebagReader().Held,
+            held: _craftingLog.HeldInBags,
+            itemName: _recipes.ItemName,
+            log);
 
         // The queue fetches on its own only where this character has automatic sourcing on (free
         // trials by default). Otherwise it plans from the bags alone and flags what is short.
@@ -257,7 +280,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
             _config, SaveConfig, _account, _characterQueue, _queue, StartQueue, StopEverything,
             () => _oneOff || (_run.Active && !_queue.Active) || SupplyBusy,
             _materials, () => _jobs.CurrentJob,
-            _desk, vendorLocations,
+            _desk, _fleet, vendorLocations,
             () => _desk.RetainerSourceStatus(_retainerWatcher.Status),
             dataManager,
             () => _session.Status,
@@ -375,6 +398,8 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         _vendorGuide.Clear(); // leave no merchant outlined by a plugin that is gone
         _dockLayout.Dispose();
         _ipc.Dispose();
+        _fleet.Dispose();
+        _relay.Dispose();
         _planningTurn.Dispose(); // nobody waits for a turn on a plugin that is gone
     }
 
@@ -389,6 +414,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
             TickJobChange(now);
             TickQueue(now); // first, so a craft it starts begins this same frame
             _desk.Tick(now);
+            _fleet.Tick(now); // after the desk: it reads the Demeter run the desk just polled
             TickRun(now);
         }
         catch (Exception ex)
@@ -428,6 +454,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         if (_characterQueue.Follow(_account.LocalContentId))
         {
             _desk.Forget(); // another character's buy and gather lists mean nothing here
+            _fleet.Forget(); // nor does a request it sent, or a promise it made
             _retainers.Follow(_account.LocalContentId);
             _retainerWatcher.Forget();
             if (_queue.List != null)
@@ -792,7 +819,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
     /// a trip, gathering we asked Demeter for, or a synthesis the solver is pressing in Auto.
     /// </summary>
     private bool Working
-        => _queue.Active || _run.Active || _desk.Buying || _desk.Gathering || _desk.Withdrawing || _desk.FetchingFromChest
+        => _queue.Active || _run.Active || _desk.Buying || _desk.Gathering || _desk.Hunting || _desk.Withdrawing || _desk.FetchingFromChest
            || _jobChange.Pending
            || (_session.Active && _config.ModeFor(_account.LocalContentId) == ExecutionMode.Auto);
 
@@ -802,7 +829,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
     private bool QueueOrRunActive() => _queue.Active || _run.Active;
 
     /// <summary>A buy or gather run started from the lists has the character.</summary>
-    private bool SupplyBusy => !_queue.Active && (_desk.Buying || _desk.Gathering || _desk.Withdrawing || _desk.FetchingFromChest);
+    private bool SupplyBusy => !_queue.Active && (_desk.Buying || _desk.Gathering || _desk.Hunting || _desk.Withdrawing || _desk.FetchingFromChest);
 
     private IReadOnlyList<ulong> HoldersOf(uint itemId) => _desk.HoldersOf(itemId);
 

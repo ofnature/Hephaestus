@@ -9,8 +9,8 @@ namespace Hephaestus.Features.Materials;
 public readonly record struct Seller(uint NpcDataId, uint ShopId);
 
 /// <summary>How to get into a zone from anywhere.</summary>
-/// <param name="AetheryteId">Teleport here first; 0 = already on the right city aethernet, hop only.</param>
-/// <param name="ArrivesIn">The territory that teleport lands in.</param>
+/// <param name="AetheryteId">Teleport here first; 0 = standing at an aetheryte of the right city aethernet, hop only.</param>
+/// <param name="ArrivesIn">The territory that teleport lands in. It may be the one the character is already in.</param>
 /// <param name="AethernetPlaceNameId">Then hop across the city aethernet to this stop; 0 = no hop.</param>
 /// <param name="Territory">Where the route ends.</param>
 public readonly record struct TravelRoute(uint AetheryteId, uint ArrivesIn, uint AethernetPlaceNameId, uint Territory);
@@ -64,6 +64,12 @@ public interface IVendorWorld
     bool Walking { get; }
 
     bool WalkTo(Vector3 destination, float within);
+
+    /// <summary>
+    /// Nothing solid stands between the character and this NPC - the game will not open a shop through a wall.
+    /// True when it cannot be told (the NPC is not spawned, the read failed): the shop is then simply tried.
+    /// </summary>
+    bool InSight(uint npcDataId);
 
     void StopWalking();
 
@@ -119,7 +125,16 @@ public sealed class VendorTrip
     public static readonly TimeSpan PlacesWait = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan ReadyWait = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan TeleportTimeout = TimeSpan.FromSeconds(45);
+
+    /// <summary>How long a teleport just asked for is given to begin before the zone is believed.</summary>
+    public static readonly TimeSpan TeleportGrace = TimeSpan.FromSeconds(3);
     public static readonly TimeSpan HopTimeout = TimeSpan.FromSeconds(90);
+
+    /// <summary>
+    /// A hop Lifestream takes up keeps it busy until the zone changes. Nothing under way for this long after one
+    /// was asked for = it was refused, and is asked for again (an aetheryte still loading in is a refusal that passes).
+    /// </summary>
+    public static readonly TimeSpan HopRefusedAfter = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan WalkTimeout = TimeSpan.FromMinutes(3);
     public static readonly TimeSpan WalkGrace = TimeSpan.FromSeconds(3);
     public static readonly TimeSpan ShopOpenTimeout = TimeSpan.FromSeconds(10);
@@ -129,6 +144,14 @@ public sealed class VendorTrip
     /// <summary>Talking distance, and the slack allowed on arrival (Odysseus's measured values).</summary>
     public const float Reach = 3f;
     public const float ArrivalSlack = 1.5f;
+
+    /// <summary>
+    /// How near the walk is ASKED to end. It stops sooner, the moment the seller is within <see cref="Reach"/> and
+    /// in sight; a seller behind a wall is walked up to this close (the user's Grakur, 2026-12-23: he stopped at
+    /// the doorway of the Carpenters' Guild, 4.5 y from the Ash Log seller through the wall, and the game refused
+    /// the shop again and again).
+    /// </summary>
+    public const float CloseReach = 1.5f;
 
     /// <summary>The most one shop transaction takes.</summary>
     public const int MaxPerPurchase = 99;
@@ -165,6 +188,7 @@ public sealed class VendorTrip
     private Step _step;
     private DateTime _stepStarted;
     private DateTime _issuedAt;
+    private DateTime _quietSince;
     private DateTime _nextActionAt;
     private int _attempts;
 
@@ -414,7 +438,14 @@ public sealed class VendorTrip
         var route = _route!.Value;
         var arrivesIn = hop ? route.Territory : route.ArrivesIn;
 
-        if (_world.Territory == arrivesIn && _world.Ready && !_world.Travelling)
+        // A teleport may land in the zone the character is already in (the city's own aetheryte, to reach its
+        // aethernet from): standing in that zone says nothing until the teleport has been asked for and has begun.
+        var teleportOwed = !hop && (_issuedAt == default || now - _issuedAt < TeleportGrace);
+
+        // [SUPERSEDED 2026-12-20 by teleportOwed — it skipped the teleport, and the hop asked for from where there
+        //  is no aetheryte went nowhere (Grakur: "Destination could not be found (3)")]
+        // if (_world.Territory == arrivesIn && _world.Ready && !_world.Travelling)
+        if (!teleportOwed && _world.Territory == arrivesIn && _world.Ready && !_world.Travelling)
         {
             if (!hop && route.AethernetPlaceNameId != 0)
                 Enter(Step.Hopping, now);
@@ -431,8 +462,27 @@ public sealed class VendorTrip
             return;
         }
 
-        // Under way (Lifestream walking to a shard, a cast, a loading screen), or issued and not yet due for a retry.
-        if (_world.Travelling || !_world.Ready || (_issuedAt != default && now - _issuedAt < timeout))
+        // [SUPERSEDED 2026-12-20 by _quietSince — a refused hop waited the whole HopTimeout, three times over: Grakur
+        //  stood 4.5 minutes in Ul'dah before the next vendor was tried (the user: "shorten the refused hop wait too")]
+        // // Under way (Lifestream walking to a shard, a cast, a loading screen), or issued and not yet due for a retry.
+        // if (_world.Travelling || !_world.Ready || (_issuedAt != default && now - _issuedAt < timeout))
+        //     return;
+
+        // Under way: Lifestream at work, a cast, a loading screen.
+        if (_world.Travelling || !_world.Ready)
+        {
+            _quietSince = default;
+            return;
+        }
+
+        if (_quietSince == default)
+            _quietSince = now;
+
+        // Issued and not yet due for a retry. A teleport is given its whole timeout; a hop only HopRefusedAfter of
+        // UNBROKEN quiet - counted from when things went quiet, not from the asking, so the moment between
+        // Lifestream's last click and the loading screen is never taken for a refusal.
+        var due = hop ? now - _quietSince >= HopRefusedAfter : now - _issuedAt >= timeout;
+        if (_issuedAt != default && !due)
             return;
 
         if (_attempts >= MaxAttempts)
@@ -443,6 +493,7 @@ public sealed class VendorTrip
 
         _attempts++;
         _issuedAt = now;
+        _quietSince = now;
         if (hop)
             _world.AethernetHop(route.AethernetPlaceNameId);
         else
@@ -514,7 +565,21 @@ public sealed class VendorTrip
     {
         // Live position when they are spawned (it is exact); the data's position until then.
         var destination = _world.SpawnedAt(_seller.NpcDataId) ?? _destination;
-        if (Vector3.Distance(_world.PlayerPosition, destination) <= Reach + ArrivalSlack)
+
+        // [SUPERSEDED 2026-12-23 by the sight test below — a straight line goes through walls: the walk was
+        //  stopped at a doorway, near enough by the ruler and with a wall between]
+        // if (Vector3.Distance(_world.PlayerPosition, destination) <= Reach + ArrivalSlack)
+        // {
+        //     _world.StopWalking();
+        //     Enter(_world.Mounted ? Step.Dismounting : Step.Opening, now);
+        //     return;
+        // }
+
+        // There = near AND in sight. Near with something in the way, the walk goes on - until the path itself
+        // has ended: that is as close as walking gets, and the shop is tried from there as it always was.
+        var near = Vector3.Distance(_world.PlayerPosition, destination) <= Reach + ArrivalSlack;
+        var walking = _world.Walking || (_issuedAt != default && now - _issuedAt < WalkGrace);
+        if (near && (_world.InSight(_seller.NpcDataId) || (_issuedAt != default && !walking)))
         {
             _world.StopWalking();
             Enter(_world.Mounted ? Step.Dismounting : Step.Opening, now);
@@ -534,7 +599,7 @@ public sealed class VendorTrip
             return;
         }
 
-        if (_world.Walking || (_issuedAt != default && now - _issuedAt < WalkGrace))
+        if (walking)
             return;
 
         if (_attempts >= MaxAttempts)
@@ -545,7 +610,9 @@ public sealed class VendorTrip
 
         _attempts++;
         _issuedAt = now;
-        _world.WalkTo(destination, Reach);
+        // [SUPERSEDED 2026-12-23 — the navigation's own "close to" is a straight line too: see CloseReach]
+        // _world.WalkTo(destination, Reach);
+        _world.WalkTo(destination, CloseReach);
     }
 
     // ---- the shop ---------------------------------------------------------------------------------------------
@@ -695,6 +762,7 @@ public sealed class VendorTrip
         _step = step;
         _stepStarted = now;
         _issuedAt = default;
+        _quietSince = default;
         _attempts = 0;
     }
 

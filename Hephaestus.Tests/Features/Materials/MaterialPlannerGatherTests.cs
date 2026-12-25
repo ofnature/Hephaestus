@@ -36,6 +36,8 @@ public class MaterialPlannerGatherTests
 
     private GatherSupply Gathering() => new(_gatherable.Contains);
 
+    private static HuntSupply Hunting(params uint[] drops) => new(drops.Contains);
+
     private static CraftListItem Entry(uint recipeId, int quantity) => new() { RecipeId = recipeId, Quantity = quantity };
 
     [Fact]
@@ -96,6 +98,32 @@ public class MaterialPlannerGatherTests
 
         Assert.Empty(plan.Gathers);
         Assert.Empty(plan.SubCrafts);
+    }
+
+    /// <summary>What a mob drops (user, 2026-12-22: boar hide, fleece) is hunted - and then the trophy can be finished, so its ore is gathered too.</summary>
+    [Fact]
+    public void WhatIsNeitherSoldNorGatherable_IsHunted_WhenAMobDropsIt()
+    {
+        var trophy = Entry(25, 3);
+
+        var plan = Planner().Plan(new[] { trophy }, Armorer, vendors: Vendors(1000), gathering: Gathering(), hunting: Hunting(RareDrop));
+
+        var drop = Assert.Single(plan.Hunts);
+        Assert.Equal((RareDrop, 3), (drop.ItemId, drop.Quantity));
+        Assert.Equal(3, drop.ByEntry[trophy]);
+        Assert.Equal((Ore, 9), (plan.Gathers[0].ItemId, plan.Gathers[0].Quantity));
+        Assert.Empty(plan.Shortfalls);
+        Assert.Equal(3, plan.Achievable(trophy));
+    }
+
+    /// <summary>Hunting is the LAST source, the one that fights: what can be gathered is gathered, even if a mob drops it too.</summary>
+    [Fact]
+    public void GatheringComesBeforeHunting()
+    {
+        var plan = Planner().Plan(new[] { Entry(23, 1) }, Armorer, vendors: Vendors(1000), gathering: Gathering(), hunting: Hunting(Ore));
+
+        Assert.Equal(6, Assert.Single(plan.Gathers).Quantity);
+        Assert.Empty(plan.Hunts);
     }
 
     [Fact]

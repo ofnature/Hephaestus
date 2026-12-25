@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
@@ -125,7 +126,7 @@ public sealed unsafe class VendorWorld : IVendorWorld
             _sellers[itemId] = sellers = list;
         }
 
-        return sellers;
+        return sellers.Where(s => _catalog.IsOpen(s.ShopId, itemId)).ToList();
     }
 
     public Vector3? SpawnedAt(uint npcDataId)
@@ -139,7 +140,7 @@ public sealed unsafe class VendorWorld : IVendorWorld
 
     public bool PlacesKnown => _locations.Ready;
 
-    public TravelRoute? RouteTo(uint territory, Vector3 near) => _travel.RouteTo(territory, near, Territory);
+    public TravelRoute? RouteTo(uint territory, Vector3 near) => _travel.RouteTo(territory, near, Territory, _lifestream.AtAethernet);
 
     public bool Teleport(uint aetheryteId) => _lifestream.Teleport(aetheryteId);
 
@@ -154,6 +155,34 @@ public sealed unsafe class VendorWorld : IVendorWorld
     public bool WalkTo(Vector3 destination, float within) => _nav.MoveCloseTo(destination, within);
 
     public void StopWalking() => _nav.Stop();
+
+    /// <summary>
+    /// A ray from the character to the NPC, both at head height, against the zone's collision (the call
+    /// Odysseus uses for the ground under a point; head height as Questionable tests sight). A hit before the
+    /// NPC = something solid is in the way. A counter is lower than that and does not count.
+    /// </summary>
+    public bool InSight(uint npcDataId)
+    {
+        try
+        {
+            var npc = FindObject(npcDataId);
+            if (npc == null)
+                return true;
+
+            var from = PlayerPosition + (Vector3.UnitY * HeadHeight);
+            var to = (Vector3)npc->Position + (Vector3.UnitY * HeadHeight);
+            var distance = Vector3.Distance(from, to);
+            return distance < 0.5f
+                   || !FFXIVClientStructs.FFXIV.Common.Component.BGCollision.BGCollisionModule.RaycastMaterialFilter(
+                       from, (to - from) / distance, out _, distance);
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private const float HeadHeight = 2f;
 
     public bool Mounted => _condition[ConditionFlag.Mounted];
 
@@ -191,7 +220,10 @@ public sealed unsafe class VendorWorld : IVendorWorld
         }
     }
 
-    public TravelRoute? ShortcutTo(Vector3 destination) => _travel.HopWithin(Territory, PlayerPosition, destination);
+    // [SUPERSEDED 2026-12-20 — a hop is only taken from an aetheryte or shard (see LifestreamClient.AethernetHop)]
+    // public TravelRoute? ShortcutTo(Vector3 destination) => _travel.HopWithin(Territory, PlayerPosition, destination);
+    public TravelRoute? ShortcutTo(Vector3 destination)
+        => _lifestream.AtAethernet ? _travel.HopWithin(Territory, PlayerPosition, destination) : null;
 
     /// <summary>Called once a second until the shop is open, so each call deals with whatever is on screen now.</summary>
     public bool OpenShop(uint npcDataId, uint shopId)

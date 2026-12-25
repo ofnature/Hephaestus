@@ -38,6 +38,7 @@ public sealed class MainWindow : Window
     private readonly MaterialPlanner _materials;
     private readonly Func<uint> _currentJob;
     private readonly SupplyDesk _desk;
+    private readonly FleetGatherService _fleet;
     private readonly VendorLocations _vendorLocations;
     private readonly IDataManager _data;
     private readonly Func<string> _solverStatus;
@@ -78,6 +79,7 @@ public sealed class MainWindow : Window
         MaterialPlanner materials,
         Func<uint> currentJob,
         SupplyDesk desk,
+        FleetGatherService fleet,
         VendorLocations vendorLocations,
         Func<string> retainerStatus,
         IDataManager data,
@@ -102,6 +104,7 @@ public sealed class MainWindow : Window
         _materials = materials;
         _currentJob = currentJob;
         _desk = desk;
+        _fleet = fleet;
         _vendorLocations = vendorLocations;
         _data = data;
         _solverStatus = solverStatus;
@@ -170,11 +173,11 @@ public sealed class MainWindow : Window
                 case MainPage.Queue: DrawQueue(contentId); break;
                 case MainPage.BuyList:
                     PageHeader("Buy List", "A snapshot of what the queue needs that NPC vendors sell — Needed against what is in your bags.");
-                    SupplyListTab.Draw(_desk, SupplyKind.Buy);
+                    SupplyListTab.Draw(_desk, _fleet, SupplyKind.Buy);
                     break;
                 case MainPage.GatherList:
                     PageHeader("Gather List", "What the queue needs that vendors do not cover, handed to Demeter to gather.");
-                    SupplyListTab.Draw(_desk, SupplyKind.Gather);
+                    SupplyListTab.Draw(_desk, _fleet, SupplyKind.Gather);
                     break;
                 case MainPage.Settings: DrawSettings(contentId); break;
                 case MainPage.Debug: DrawDebug(contentId); break;
@@ -536,9 +539,7 @@ public sealed class MainWindow : Window
             }
             else
             {
-                ImGui.BeginDisabled(!_desk.CanFetchFromChest(_plan.ChestWithdrawals));
-                if (GhostButton("Take from chest now")) _desk.FetchFromChestNow(_plan.ChestWithdrawals);
-                ImGui.EndDisabled();
+                if (Buttons.Action("Take from chest now", _desk.CanFetchFromChest(_plan.ChestWithdrawals))) _desk.FetchFromChestNow(_plan.ChestWithdrawals);
                 if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                     ImGui.SetTooltip("Goes to the company chest (Lifestream to the estate if it is not nearby), views every page, and takes these — whole stacks, the smallest that covers each need.\nEach move is checked against the chest slot emptying. Bags full stops it.");
             }
@@ -558,9 +559,7 @@ public sealed class MainWindow : Window
             }
             else
             {
-                ImGui.BeginDisabled(!_desk.CanWithdraw(_plan.Withdrawals));
-                if (GhostButton("Withdraw now")) _desk.WithdrawNow(_plan.Withdrawals);
-                ImGui.EndDisabled();
+                if (Buttons.Action("Withdraw now", _desk.CanWithdraw(_plan.Withdrawals))) _desk.WithdrawNow(_plan.Withdrawals);
                 if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                     ImGui.SetTooltip("Walks (or teleports) to a summoning bell, opens the retainers the store says hold these, and withdraws them.\n"
                                      + (_desk.ViaCharon ? "The store is Charon's; it learns what our trip opens." : "The store is our own index, learned from any retainer you open.")
@@ -752,6 +751,15 @@ public sealed class MainWindow : Window
             ImGui.EndDisabled();
             queue.Note($"Now: {(_config.AutoSourcingFor(contentId, _account.IsFreeTrial) ? "on" : "off")} ({(_account.IsFreeTrial ? "free trial" : "paid account")}).");
 
+            ImGui.BeginDisabled(contentId == 0 || _account.IsFreeTrial);
+            var helpsFleet = contentId != 0 && _config.Characters.TryGetValue(contentId, out var helper) && helper.HelpFleetGather;
+            if (queue.Toggle("Help the fleet (this character)", "On: when another of your paid characters presses \"Ask the fleet\" on its Gather List, this one answers over Daedalus's LAN link with what it holds - bags, retainers, saddlebag - and what it can gather. If it is picked it takes the items off its retainers, gathers what is still short with Demeter, and keeps them in its bags: handing them over is not built yet. Only while it has nothing else to do. It gives from what it holds, its own queue's materials included. A free trial character never helps, since it cannot hand anything over.", ref helpsFleet))
+            {
+                _config.CharacterFor(contentId).HelpFleetGather = helpsFleet;
+                _saveConfig();
+            }
+            ImGui.EndDisabled();
+
             var contextMenu = _config.Queue.ContextMenu;
             if (queue.Toggle("Right-click menu: \"Add to Hephaestus Queue\"", "Shown for craftable items in inventories, the crafting log (recipes and their ingredients), chat links, the market board and shops.", ref contextMenu))
             {
@@ -898,6 +906,10 @@ public sealed class MainWindow : Window
         StatusLine("Raphael warm-up", _warmupStatus());
         StatusLine("Vendor trip", _desk.BuyStatus);
         StatusLine("Gathering (Demeter)", _desk.GatherStatus);
+        StatusLine("Hunting (Orion)", _desk.HuntStatus);
+        StatusLine("Fleet: LAN link", _fleet.LinkStatus);
+        StatusLine("Fleet: asking", _fleet.RequestStatus);
+        StatusLine("Fleet: helping", _fleet.HelpStatus);
         StatusLine("Vendor positions", _vendorLocations.Status);
         StatusLine("Retainers", _retainerStatus());
         StatusLine("Company chest", _desk.ChestSourceStatus);

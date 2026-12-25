@@ -123,6 +123,13 @@ public sealed class CharacterSettings
 
     /// <summary>Null = follow the account type (see <see cref="HephaestusConfig.AutoSourcingFor"/>).</summary>
     public bool? AutoSourcing { get; set; }
+
+    /// <summary>
+    /// "Gather for the fleet" (2026-12-06): this character answers another character's "Ask the fleet" and
+    /// gathers for it while it has nothing else to do. Off unless switched on: it moves the character on
+    /// someone else's word. A free trial never helps, whatever this says.
+    /// </summary>
+    public bool HelpFleetGather { get; set; }
 }
 
 public sealed class RecipeSettings

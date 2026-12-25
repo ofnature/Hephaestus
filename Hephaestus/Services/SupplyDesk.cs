@@ -15,6 +15,8 @@ namespace Hephaestus.Services;
 /// queue's own fetches when this character has automatic sourcing on (free trials by default; a paid
 /// account may buy some things on the market board first and press the buttons). The same trip and
 /// the same Demeter request serve both. NPC vendors only: the market board is never automated.
+/// What a mob drops (user, 2026-12-22) is on the gather list too, marked as a hunt: "Auto hunt" and the
+/// queue's own fetch both run a <see cref="HuntTrip"/>, which asks Orion and then goes back to town.
 ///
 /// Nothing here scans the bags on a timer: <see cref="OnInventoryChanged"/> marks them stale and the
 /// next tick re-reads just the listed items.
@@ -27,6 +29,8 @@ public sealed class SupplyDesk
     private readonly VendorCatalog _vendors;
     private readonly Func<long> _gil;
     private readonly DemeterGatherClient _demeter;
+    private readonly OrionHuntClient _orion;
+    private readonly HuntTrip _huntTrip;
     private readonly VendorTrip _trip;
     private readonly RetainerTrip _retainerTrip;
     private readonly CharacterRetainers _retainers;
@@ -49,7 +53,8 @@ public sealed class SupplyDesk
     /// <param name="queueBusy">The queue or a craft run has the character: nothing here may start.</param>
     public SupplyDesk(
         MaterialPlanner planner, CharacterQueue queue, Func<uint> currentJob, VendorCatalog vendors, Func<long> gil,
-        DemeterGatherClient demeter, VendorTrip trip, RetainerTrip retainerTrip, CharacterRetainers retainers, CharonRetainerClient charon,
+        DemeterGatherClient demeter, OrionHuntClient orion, HuntTrip huntTrip,
+        VendorTrip trip, RetainerTrip retainerTrip, CharacterRetainers retainers, CharonRetainerClient charon,
         Func<IReadOnlyList<RetainerSlot>> roster, ChestTrip chestTrip, CharonChestClient charonChest, Func<uint, int, int> chestHeldOnPage, Func<int, bool> chestPageLoaded,
         Func<bool> queueBusy, Func<bool> logOpen, Action closeLog, Func<uint, string> recipeName, Func<bool> freeTrial)
     {
@@ -59,6 +64,8 @@ public sealed class SupplyDesk
         _vendors = vendors;
         _gil = gil;
         _demeter = demeter;
+        _orion = orion;
+        _huntTrip = huntTrip;
         _trip = trip;
         _retainerTrip = retainerTrip;
         _retainers = retainers;
@@ -225,8 +232,21 @@ public sealed class SupplyDesk
     /// <summary>Demeter takes a list without starting it (its <c>Gather.SetList</c> gate exists).</summary>
     public bool CanHandOver => _demeter.CanHandOver;
 
+    /// <summary>Orion is hunting for us, or the character is on its way back to town from it.</summary>
+    public bool Hunting => _huntTrip.Active;
+
+    public string HuntStatus => _orion.Available ? _huntTrip.Status : "Orion is not loaded (or has no hunt gates).";
+
+    public IReadOnlyDictionary<uint, string> HuntNotes => _huntTrip.Notes;
+
+    public bool OrionAvailable => _orion.Available;
+
+    // [SUPERSEDED 2026-12-22 — a hunt has the character too]
+    // /// <summary>Something here or the queue has the character: the buttons that move it are off.</summary>
+    // public bool Busy => _queueBusy() || Buying || Gathering || Withdrawing || FetchingFromChest;
+
     /// <summary>Something here or the queue has the character: the buttons that move it are off.</summary>
-    public bool Busy => _queueBusy() || Buying || Gathering || Withdrawing || FetchingFromChest;
+    public bool Busy => _queueBusy() || Buying || Gathering || Hunting || Withdrawing || FetchingFromChest;
 
     public void OnInventoryChanged()
     {
@@ -234,9 +254,16 @@ public sealed class SupplyDesk
         InventoryVersion++;
     }
 
-    /// <summary>What the queue may fetch on its own: vendors always, gathering when Demeter is there.</summary>
+    // [SUPERSEDED 2026-12-22 — Orion is a source too]
+    // /// <summary>What the queue may fetch on its own: vendors always, gathering when Demeter is there.</summary>
+    // public MaterialSources Sources()
+    //     => new(new VendorSupply(_vendors.PriceOf, _gil()), _demeter.Available ? new GatherSupply(_demeter.CanGather) : null, RetainerSupply(), ChestSupply());
+
+    /// <summary>What the queue may fetch on its own: vendors always, gathering when Demeter is there, hunting when Orion is.</summary>
     public MaterialSources Sources()
-        => new(new VendorSupply(_vendors.PriceOf, _gil()), _demeter.Available ? new GatherSupply(_demeter.CanGather) : null, RetainerSupply(), ChestSupply());
+        => new(
+            new VendorSupply(_vendors.OpenPriceOf, _gil()), _demeter.Available ? new GatherSupply(_demeter.CanGather) : null, RetainerSupply(), ChestSupply(),
+            _orion.Available ? new HuntSupply(_orion.CanHunt) : null);
 
     /// <summary>The queue's own fetch: the trip or the Demeter request the buttons use. The queue has closed the log already.</summary>
     public void StartForQueue(FetchRequest request)
@@ -253,6 +280,9 @@ public sealed class SupplyDesk
             case FetchKind.Buy:
                 _trip.Start(request.Items, DateTime.UtcNow);
                 break;
+            case FetchKind.Hunt:
+                _huntTrip.Start(request.Items, DateTime.UtcNow);
+                break;
             default:
                 _demeter.Start(request.Items);
                 break;
@@ -260,16 +290,16 @@ public sealed class SupplyDesk
     }
 
     public bool QueueFetchActive
-        => _queueFetch switch { FetchKind.ChestWithdraw => FetchingFromChest, FetchKind.Withdraw => Withdrawing, FetchKind.Buy => _trip.Active, FetchKind.Gather => _demeter.Active, _ => false };
+        => _queueFetch switch { FetchKind.ChestWithdraw => FetchingFromChest, FetchKind.Withdraw => Withdrawing, FetchKind.Buy => _trip.Active, FetchKind.Gather => _demeter.Active, FetchKind.Hunt => Hunting, _ => false };
 
     public bool QueueFetchNeedsPerson
-        => _queueFetch switch { FetchKind.ChestWithdraw => _chestTrip.NeedsPerson, FetchKind.Withdraw => _retainerTrip.NeedsPerson, FetchKind.Buy => _trip.NeedsPerson, FetchKind.Gather => _demeter.NeedsPerson, _ => false };
+        => _queueFetch switch { FetchKind.ChestWithdraw => _chestTrip.NeedsPerson, FetchKind.Withdraw => _retainerTrip.NeedsPerson, FetchKind.Buy => _trip.NeedsPerson, FetchKind.Gather => _demeter.NeedsPerson, FetchKind.Hunt => _huntTrip.NeedsPerson, _ => false };
 
     public string QueueFetchStatus
-        => _queueFetch switch { FetchKind.ChestWithdraw => ChestStatus, FetchKind.Withdraw => WithdrawStatus, FetchKind.Buy => _trip.Status, FetchKind.Gather => _demeter.Status, _ => string.Empty };
+        => _queueFetch switch { FetchKind.ChestWithdraw => ChestStatus, FetchKind.Withdraw => WithdrawStatus, FetchKind.Buy => _trip.Status, FetchKind.Gather => _demeter.Status, FetchKind.Hunt => _huntTrip.Status, _ => string.Empty };
 
     public IReadOnlyDictionary<uint, string>? QueueFetchNotes
-        => _queueFetch switch { FetchKind.ChestWithdraw => _chestTrip.Notes, FetchKind.Withdraw => _retainerTrip.Notes, FetchKind.Buy => _trip.Notes, FetchKind.Gather => _demeter.Notes, _ => null };
+        => _queueFetch switch { FetchKind.ChestWithdraw => _chestTrip.Notes, FetchKind.Withdraw => _retainerTrip.Notes, FetchKind.Buy => _trip.Notes, FetchKind.Gather => _demeter.Notes, FetchKind.Hunt => _huntTrip.Notes, _ => null };
 
     /// <summary>The Queue tab's button: withdraw what the plan says the retainers hold, now.</summary>
     public bool CanWithdraw(IReadOnlyList<PlannedWithdrawal> withdrawals) => withdrawals.Count > 0 && !Busy && RetainerSupply() != null;
@@ -305,7 +335,7 @@ public sealed class SupplyDesk
     {
         var sources = Sources();
         var (buy, gather) = SupplyList.Make(
-            _planner, _queue.List.Items, _currentJob(), sources.Vendors, sources.Gathering, _recipeName, DateTime.UtcNow);
+            _planner, _queue.List.Items, _currentJob(), sources.Vendors, sources.Gathering, _recipeName, DateTime.UtcNow, sources.Hunting);
 
         if (kind == SupplyKind.Buy)
             BuyList = buy;
@@ -331,7 +361,7 @@ public sealed class SupplyDesk
     }
 
     public IEnumerable<string> SellersOf(uint itemId)
-        => _vendors.VendorsFor(itemId).Select(v => v.Name).Where(n => n.Length > 0).Distinct();
+        => _vendors.OpenVendorsFor(itemId).Select(v => v.Name).Where(n => n.Length > 0).Distinct();
 
     public bool CanAutoPurchase => BuyList is { AllDone: false } && !Busy;
 
@@ -346,7 +376,9 @@ public sealed class SupplyDesk
         _trip.Start(BuyList!.Outstanding(), DateTime.UtcNow);
     }
 
-    public bool CanAutoGather => GatherList is { AllDone: false } && !Busy && _demeter.Available;
+    // [SUPERSEDED 2026-12-22 — a list whose only unfinished lines are hunts has nothing for Demeter]
+    // public bool CanAutoGather => GatherList is { AllDone: false } && !Busy && _demeter.Available;
+    public bool CanAutoGather => GatherList?.Outstanding().Count > 0 && !Busy && _demeter.Available;
 
     public void AutoGather()
     {
@@ -358,7 +390,54 @@ public sealed class SupplyDesk
         _demeter.Start(GatherList!.Outstanding());
     }
 
-    public bool CanSend => GatherList is { AllDone: false } && _demeter.Available && _demeter.CanHandOver;
+    public bool CanAutoHunt => GatherList?.OutstandingHunt().Count > 0 && !Busy && _orion.Available;
+
+    /// <summary>Hunt everything on the gather list that a mob drops and is still missing: Orion, one item at a time, then back to town.</summary>
+    public void AutoHunt()
+    {
+        if (!CanAutoHunt)
+            return;
+
+        if (_logOpen())
+            _closeLog();
+        _huntTrip.Start(GatherList!.OutstandingHunt(), DateTime.UtcNow);
+    }
+
+    /// <summary>What "Ask the fleet" sends: everything the gather list is short of, what is unobtainable here included.</summary>
+    public IReadOnlyList<FetchItem> FleetWanted() => GatherList?.OutstandingForFleet() ?? Array.Empty<FetchItem>();
+
+    /// <summary>
+    /// Take from the retainers for ANOTHER character (a fleet request this one took, see
+    /// <see cref="FleetGatherService"/>): the trip "Withdraw now" runs, so the same Stop and busy rule cover it.
+    /// </summary>
+    public bool WithdrawForFleet(IReadOnlyList<FetchItem> items)
+    {
+        if (Busy || RetainerSupply() == null)
+            return false;
+
+        if (_logOpen())
+            _closeLog();
+        _retainerTrip.Start(items, sweep: false, DateTime.UtcNow);
+        return true;
+    }
+
+    /// <summary>
+    /// Gather for ANOTHER character (a fleet request this one took): the same Demeter request Auto gather makes,
+    /// so the same Stop ends it and the same busy rule covers it.
+    /// </summary>
+    public bool GatherForFleet(IReadOnlyList<FetchItem> items)
+    {
+        if (Busy || !_demeter.Available)
+            return false;
+
+        if (_logOpen())
+            _closeLog();
+        return _demeter.Start(items);
+    }
+
+    // [SUPERSEDED 2026-12-22 — see CanAutoGather]
+    // public bool CanSend => GatherList is { AllDone: false } && _demeter.Available && _demeter.CanHandOver;
+    public bool CanSend => GatherList?.Outstanding().Count > 0 && _demeter.Available && _demeter.CanHandOver;
 
     public void SendToDemeter()
     {
@@ -372,6 +451,7 @@ public sealed class SupplyDesk
         _retainerTrip.Stop();
         _chestTrip.Stop();
         _demeter.Stop();
+        _huntTrip.Stop();
     }
 
     public void Tick(DateTime now)
@@ -380,6 +460,7 @@ public sealed class SupplyDesk
         _retainerTrip.Tick(now);
         _chestTrip.Tick(now);
         _demeter.Tick(now);
+        _huntTrip.Tick(now);
 
         // A trip of ours just opened retainers or the chest: Charon's store has moved on, so has what we cached of it.
         if (_retainerTripWasActive && !_retainerTrip.Active)

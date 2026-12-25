@@ -44,6 +44,10 @@ public sealed unsafe class JobSwitchGame
 
     public bool HasGearsetFor(uint classJobId) => FindGearsetFor(classJobId) >= 0;
 
+    /// <summary>A job's short name ("LTW"), for telling a person which one is meant.</summary>
+    public string Abbreviation(uint classJobId)
+        => _data.GetExcelSheet<ClassJob>().GetRowOrDefault(classJobId)?.Abbreviation.ExtractText() is { Length: > 0 } name ? name : $"job {classJobId}";
+
     /// <summary>The character's level on a job, whichever job is equipped; 0 when it cannot be read or the job is not unlocked.</summary>
     public int LevelOf(uint classJobId)
     {

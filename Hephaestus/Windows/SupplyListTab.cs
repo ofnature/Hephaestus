@@ -13,7 +13,7 @@ namespace Hephaestus.Windows;
 /// </summary>
 internal static class SupplyListTab
 {
-    public static void Draw(SupplyDesk desk, SupplyKind kind)
+    public static void Draw(SupplyDesk desk, FleetGatherService fleet, SupplyKind kind)
     {
         var buy = kind == SupplyKind.Buy;
         var list = buy ? desk.BuyList : desk.GatherList;
@@ -23,7 +23,7 @@ internal static class SupplyListTab
         {
             ImGui.TextColored(HephaestusTheme.TextSecondary, buy
                 ? "No buy list yet. \"Make buy list\" on the Queue tab lists everything the queue needs that NPC vendors sell."
-                : "No gather list yet. \"Make gather list\" on the Queue tab lists what the queue needs that vendors do not cover and Demeter can gather.");
+                : "No gather list yet. \"Make gather list\" on the Queue tab lists what the queue needs that vendors do not cover and Demeter can gather or Orion can hunt.");
             if (ImGui.Button($"Make {noun} list now"))
                 desk.Make(kind);
             return;
@@ -55,7 +55,7 @@ internal static class SupplyListTab
         if (buy)
             DrawBuyFooter(desk, list);
         else
-            DrawGatherFooter(desk);
+            DrawGatherFooter(desk, fleet, list);
     }
 
     private static void DrawLines(SupplyDesk desk, SupplyList list, bool buy)
@@ -84,17 +84,20 @@ internal static class SupplyListTab
 
         ImGui.TableHeadersRow();
 
-        var notes = buy ? desk.BuyNotes : desk.GatherNotes;
         foreach (var line in list.Lines)
         {
+            // A hunted line's last try is Orion's to tell, not Demeter's.
+            var notes = buy ? desk.BuyNotes : line.Hunt ? desk.HuntNotes : desk.GatherNotes;
             ImGui.TableNextRow();
             ImGui.TableNextColumn();
-            ImGui.TextColored(line.Done ? HephaestusTheme.StatusGreen : HephaestusTheme.TextPrimary, line.Name);
+            ImGui.TextColored(line.Done ? HephaestusTheme.StatusGreen : HephaestusTheme.TextPrimary, line.Hunt ? $"{line.Name}  (hunt)" : line.Name);
             if (ImGui.IsItemHovered())
             {
                 var tip = "For: " + string.Join(", ", line.For);
                 if (buy)
                     tip += "\nSold by: " + string.Join(", ", desk.SellersOf(line.ItemId).Take(8));
+                if (line.Hunt)
+                    tip += "\nDropped by mobs: Orion hunts it (\"Auto hunt\"). It is not sent to Demeter.";
                 ImGui.SetTooltip(tip);
             }
 
@@ -127,10 +130,16 @@ internal static class SupplyListTab
 
         ImGui.Spacing();
         ImGui.TextColored(HephaestusTheme.StatusYellow, desk.FreeTrial
-            ? "Not sold by a vendor (or not affordable) and not gatherable — the queue stays short of these:"
-            : "Not sold by a vendor (or not affordable) and not gatherable — buy these on the market board yourself, then Refresh:");
+            ? "Not sold by a vendor (or not affordable), not gatherable, not huntable — the queue stays short of these:"
+            : "Not sold by a vendor (or not affordable), not gatherable, not huntable — buy these on the market board yourself, then Refresh:");
         foreach (var line in list.Unobtainable.Where(l => !l.Done))
+        {
             ImGui.TextColored(HephaestusTheme.TextSecondary, $"   {line.Missing:N0} × {line.Name}  —  for {string.Join(", ", line.For)}");
+
+            // A craft, not a raw material: nothing was looked for further down, so say why and what it takes.
+            if (line.Why != null)
+                ImGui.TextColored(HephaestusTheme.StatusGrey, $"        a craft this character cannot make: {line.Why}");
+        }
     }
 
     /// <summary>What the queue will craft on the way. A paid account may buy these instead — by hand, never automated.</summary>
@@ -178,12 +187,20 @@ internal static class SupplyListTab
         ImGui.TextColored(HephaestusTheme.StatusGrey, desk.BuyStatus);
     }
 
-    private static void DrawGatherFooter(SupplyDesk desk)
+    private static void DrawGatherFooter(SupplyDesk desk, FleetGatherService fleet, SupplyList list)
     {
         if (desk.Gathering)
         {
             ImGui.TextColored(HephaestusTheme.StatusGreen, desk.GatherStatus);
             if (ImGui.Button("Stop##gather"))
+                desk.StopAll();
+            return;
+        }
+
+        if (desk.Hunting)
+        {
+            ImGui.TextColored(HephaestusTheme.StatusGreen, desk.HuntStatus);
+            if (ImGui.Button("Stop##hunt"))
                 desk.StopAll();
             return;
         }
@@ -208,6 +225,67 @@ internal static class SupplyListTab
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip("Demeter gathers everything still missing now, and stays where it ends.");
 
+        ImGui.SameLine();
+        DrawAskTheFleet(desk, fleet);
+
         ImGui.TextColored(HephaestusTheme.StatusGrey, desk.GatherStatus);
+        if (list.Lines.Any(l => l.Hunt))
+            DrawAutoHunt(desk);
+        ImGui.TextColored(fleet.Asking ? HephaestusTheme.StatusGreen : HephaestusTheme.StatusGrey, $"Fleet: {fleet.RequestStatus}");
+        foreach (var line in fleet.OfferLines())
+            ImGui.TextColored(HephaestusTheme.TextSecondary, line);
+    }
+
+    /// <summary>
+    /// "Auto hunt" (user, 2026-12-22: boar hide, fleece): the lines a mob drops go to Orion, one item at a time.
+    /// Shown only when the list has such a line.
+    /// </summary>
+    private static void DrawAutoHunt(SupplyDesk desk)
+    {
+        ImGui.BeginDisabled(!desk.CanAutoHunt);
+        if (ImGui.Button("Auto hunt", new Vector2(160f, 0f)))
+            desk.AutoHunt();
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip(!desk.OrionAvailable ? "Orion is not loaded."
+                : desk.Busy ? "The queue, a craft run or another trip has the character right now."
+                : !desk.CanAutoHunt ? "Nothing on this list is left to hunt."
+                : "Orion hunts everything marked (hunt) that is still missing, one item at a time, on your highest combat class.\n"
+                  + "Daedalus does the fighting. When it is over the character teleports back to town.");
+        }
+
+        ImGui.SameLine();
+        ImGui.TextColored(HephaestusTheme.StatusGrey, desk.HuntStatus);
+    }
+
+    /// <summary>
+    /// "Ask the fleet" (user, 2026-12-06): the other paid characters on the LAN are asked for what is still
+    /// missing - what is unobtainable HERE included, since another character's gatherer may reach it.
+    /// </summary>
+    private static void DrawAskTheFleet(SupplyDesk desk, FleetGatherService fleet)
+    {
+        if (fleet.Asking)
+        {
+            if (ImGui.Button("Stop asking", new Vector2(160f, 0f)))
+                fleet.StopAsking();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Ends the request. A helper already fetching is told to stop; what it has stays with it.");
+            return;
+        }
+
+        var wanted = desk.FleetWanted();
+        var whyNot = fleet.WhyNotAsk ?? (wanted.Count == 0 ? "Nothing on this list is left to get." : null);
+        ImGui.BeginDisabled(whyNot != null);
+        if (ImGui.Button("Ask the fleet", new Vector2(160f, 0f)))
+            fleet.Ask(wanted);
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip(whyNot ?? "Asks your other PAID characters on the LAN who has what is still missing here - in bags, on retainers, in a saddlebag - or can gather it.\n"
+                             + "The idle character with \"Help the fleet\" on that holds the most takes it: off its retainers first, then gathering what is short.\n"
+                             + "Handing over is not built yet: the helper keeps it in its bags until you trade for it. This character stays free meanwhile.\n"
+                             + fleet.LinkStatus);
+        }
     }
 }

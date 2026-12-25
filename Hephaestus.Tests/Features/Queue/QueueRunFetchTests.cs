@@ -33,6 +33,7 @@ public class QueueRunFetchTests
     private readonly Dictionary<uint, int> _held = new() { [Shard] = 99 };
     private readonly Dictionary<uint, uint> _prices = new() { [Ore] = 2 };
     private readonly HashSet<uint> _gatherable = new() { Log, Ore };
+    private readonly HashSet<uint> _huntable = new();
     private readonly Dictionary<uint, int> _retainerStock = new();
     private int _neverIndexed;
     private readonly Dictionary<uint, int> _chestStock = new();
@@ -58,7 +59,8 @@ public class QueueRunFetchTests
                     new VendorSupply(item => _prices.GetValueOrDefault(item), 100_000),
                     new GatherSupply(_gatherable.Contains),
                     new RetainerSupply(item => _retainerStock.GetValueOrDefault(item), () => _neverIndexed),
-                    new ChestSupply(item => _chestStock.GetValueOrDefault(item), () => _chestKnown))
+                    new ChestSupply(item => _chestStock.GetValueOrDefault(item), () => _chestKnown),
+                    new HuntSupply(_huntable.Contains))
                 : null);
     }
 
@@ -126,6 +128,42 @@ public class QueueRunFetchTests
         Assert.Equal(FetchKind.Gather, gather.Fetch!.Kind);
         Assert.Equal((Log, 3), (gather.Fetch.Items[0].ItemId, gather.Fetch.Items[0].Target));
         Assert.Contains("Asking Demeter to gather 3 × Maple Log", queue.Status);
+    }
+
+    /// <summary>What a mob drops (user, 2026-12-22) is hunted last of all, by Orion - and one that comes back short is named.</summary>
+    [Fact]
+    public void WhatAMobDrops_IsHunted_AfterTheGathering_AndAHuntThatComesBackShortIsNamed()
+    {
+        _gatherable.Remove(Log);
+        _huntable.Add(Log);
+        _held[Ore] = 6;
+        var queue = Queue();
+        var list = Shields(1);
+        queue.Start(list, null);
+
+        var hunt = Tick(queue, Obs());
+        Assert.Equal(FetchKind.Hunt, hunt.Fetch!.Kind);
+        Assert.Equal((Log, 3), (hunt.Fetch.Items[0].ItemId, hunt.Fetch.Items[0].Target));
+        Assert.Contains("Asking Orion to hunt 3 × Maple Log", queue.Status);
+
+        Tick(queue, Obs(fetchActive: true, fetchStatus: "killing"));
+        Assert.Equal("Hunting (Orion): killing", queue.Status);
+        Tick(queue, Obs(fetchActive: false, notes: new Dictionary<uint, string> { [Log] = "the hunt stopped before the count was reached" }));
+
+        // Not hunted again: the ingots are still made, and the shield is flagged with the reason.
+        for (var i = 0; i < 40 && list.Items[0].SkipReason == null; i++)
+        {
+            var command = Tick(queue, Obs(job: queue.Phase == QueuePhase.Crafting ? Blacksmith : Carpenter, runCompleted: 2));
+            Assert.NotEqual(QueueCommandKind.Fetch, command.Kind);
+            if (command.Kind == QueueCommandKind.StartCraft)
+            {
+                _held[Ingot] = 2;
+                Tick(queue, Obs(job: Blacksmith, runActive: true));
+                Tick(queue, Obs(job: Blacksmith, runActive: false, runCompleted: 2));
+            }
+        }
+
+        Assert.Contains("not hunted: the hunt stopped before the count was reached", list.Items[0].SkipReason);
     }
 
     [Fact]

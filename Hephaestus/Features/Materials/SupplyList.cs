@@ -27,6 +27,12 @@ public sealed class SupplyLine
     /// <summary>Buy lines: what one costs at a vendor. 0 on gather lines.</summary>
     public uint UnitPrice { get; init; }
 
+    /// <summary>A gather-list line that comes from a mob: Orion hunts it. Never sent to Demeter, which refuses a whole list for one such item.</summary>
+    public bool Hunt { get; init; }
+
+    /// <summary>An unobtainable line that is a CRAFT this character cannot make: why, and what it is made from. Null for a raw material.</summary>
+    public string? Why { get; init; }
+
     /// <summary>The queue entries it is for, by name.</summary>
     public IReadOnlyList<string> For { get; init; } = Array.Empty<string>();
 
@@ -89,16 +95,36 @@ public sealed class SupplyList
             line.InBags = Math.Max(0, held(line.ItemId));
     }
 
-    /// <summary>What still has to be fetched: every unfinished line, up to its needed bag count.</summary>
+    // [SUPERSEDED 2026-12-22 by the Hunt test below — a hunted line is Orion's, and one of them in a request makes
+    //  Demeter refuse the lot]
+    // /// <summary>What still has to be fetched: every unfinished line, up to its needed bag count.</summary>
+    // public IReadOnlyList<FetchItem> Outstanding()
+    //     => Lines.Where(l => !l.Done).Select(l => new FetchItem(l.ItemId, l.Name, l.Needed, l.Missing)).ToList();
+
+    /// <summary>What still has to be bought or gathered: every unfinished line that is not a hunt, up to its needed bag count.</summary>
     public IReadOnlyList<FetchItem> Outstanding()
-        => Lines.Where(l => !l.Done).Select(l => new FetchItem(l.ItemId, l.Name, l.Needed, l.Missing)).ToList();
+        => Lines.Where(l => !l.Done && !l.Hunt).Select(l => new FetchItem(l.ItemId, l.Name, l.Needed, l.Missing)).ToList();
+
+    /// <summary>What still has to be hunted: the unfinished lines a mob drops.</summary>
+    public IReadOnlyList<FetchItem> OutstandingHunt()
+        => Lines.Where(l => !l.Done && l.Hunt).Select(l => new FetchItem(l.ItemId, l.Name, l.Needed, l.Missing)).ToList();
+
+    /// <summary>
+    /// What a fleet request asks for (2026-12-06): the unfinished lines AND what is unobtainable HERE. This
+    /// character's gatherer decided the split - a crafter whose miner is too low sees ore as unobtainable -
+    /// but another character's gatherer may well reach it. A helper offers only what it can gather, so what
+    /// truly nobody gathers (a monster drop, a tomestone material) is asked in vain and costs nothing.
+    /// </summary>
+    public IReadOnlyList<FetchItem> OutstandingForFleet()
+        => Lines.Concat(Unobtainable).Where(l => !l.Done).Select(l => new FetchItem(l.ItemId, l.Name, l.Needed, l.Missing)).ToList();
 
     /// <summary>Plan the queue once, with both sources, and split it into the two lists.</summary>
     /// <param name="entries">The queue. Entries FLAGGED for review are included: buying their materials is what the review is for.</param>
     /// <param name="recipeName">A list entry's name, for the "for" column.</param>
+    /// <param name="hunting">Orion as a source: what it can hunt goes on the gather list, marked <see cref="SupplyLine.Hunt"/>.</param>
     public static (SupplyList Buy, SupplyList Gather) Make(
         MaterialPlanner planner, IEnumerable<CraftListItem> entries, uint currentJob,
-        VendorSupply? vendors, GatherSupply? gathering, Func<uint, string> recipeName, DateTime now)
+        VendorSupply? vendors, GatherSupply? gathering, Func<uint, string> recipeName, DateTime now, HuntSupply? hunting = null)
     {
         var open = entries
             .Where(e => !e.IsComplete)
@@ -108,13 +134,17 @@ public sealed class SupplyList
         // The whole queue, not only the crafts that can be finished: the user's Magitek Repair Materials
         // (2026-12-05) wanted Earth Crystals AND Dark Matter Clusters nothing here supplies, and the gather list
         // came out empty - nothing to send to Demeter. What is unobtainable is listed beside it, for the person.
-        var plan = planner.Plan(open, currentJob, vendors: vendors, gathering: gathering, wholeQueue: true);
+        var plan = planner.Plan(open, currentJob, vendors: vendors, gathering: gathering, wholeQueue: true, hunting: hunting);
 
         IReadOnlyList<string> NamesOf(IEnumerable<CraftListItem> byEntry) => byEntry.Select(e => recipeName(e.RecipeId)).Distinct().ToList();
 
         var buy = plan.Purchases.Select(p => Line(p.ItemId, p.Name, p.Quantity, p.UnitPrice, NamesOf(p.ByEntry.Keys))).ToList();
-        var gather = plan.Gathers.Select(g => Line(g.ItemId, g.Name, g.Quantity, 0, NamesOf(g.ByEntry.Keys))).ToList();
-        var unobtainable = plan.Shortfalls.Select(s => Line(s.ItemId, s.Name, s.Missing, 0, NamesOf(s.ByEntry.Keys))).ToList();
+        var gather = plan.Gathers.Select(g => Line(g.ItemId, g.Name, g.Quantity, 0, NamesOf(g.ByEntry.Keys)))
+            .Concat(plan.Hunts.Select(h => Line(h.ItemId, h.Name, h.Quantity, 0, NamesOf(h.ByEntry.Keys), hunt: true)))
+            .ToList();
+        var unobtainable = plan.Shortfalls
+            .Select(s => Line(s.ItemId, s.Name, s.Missing, 0, NamesOf(s.ByEntry.Keys), why: planner.WhyNotCrafted(s.ItemId)))
+            .ToList();
         var intermediates = plan.SubCrafts
             .Select(s => new IntermediateLine(s.Recipe.ResultItemId, s.Recipe.Name, s.Crafts * Math.Max(1, s.Recipe.Yield), NamesOf(s.For)))
             .ToList();
@@ -123,10 +153,13 @@ public sealed class SupplyList
             new SupplyList { Kind = SupplyKind.Buy, MadeAt = now, Lines = buy, Unobtainable = unobtainable, Intermediates = intermediates },
             new SupplyList { Kind = SupplyKind.Gather, MadeAt = now, Lines = gather, Unobtainable = unobtainable, Intermediates = intermediates });
 
-        SupplyLine Line(uint itemId, string name, int quantity, uint unitPrice, IReadOnlyList<string> forEntries)
+        SupplyLine Line(uint itemId, string name, int quantity, uint unitPrice, IReadOnlyList<string> forEntries, bool hunt = false, string? why = null)
         {
             var held = planner.Held(itemId);
-            return new SupplyLine { ItemId = itemId, Name = name, Needed = held + quantity, InBags = held, UnitPrice = unitPrice, For = forEntries };
+            return new SupplyLine
+            {
+                ItemId = itemId, Name = name, Needed = held + quantity, InBags = held, UnitPrice = unitPrice, For = forEntries, Hunt = hunt, Why = why,
+            };
         }
     }
 }

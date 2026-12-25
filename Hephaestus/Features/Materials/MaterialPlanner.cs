@@ -40,8 +40,10 @@ public sealed class MaterialPlan
     public MaterialPlan(
         IReadOnlyList<PlannedSubCraft> subCrafts, IReadOnlyList<PlannedPurchase> purchases, IReadOnlyList<PlannedGather> gathers,
         IReadOnlyList<MaterialShortfall> shortfalls, IReadOnlyList<PlannedWithdrawal> withdrawals,
-        IReadOnlyList<PlannedChestWithdrawal> chestWithdrawals, IReadOnlyDictionary<CraftListItem, int> achievable, bool shortOfGil)
+        IReadOnlyList<PlannedChestWithdrawal> chestWithdrawals, IReadOnlyDictionary<CraftListItem, int> achievable, bool shortOfGil,
+        IReadOnlyList<PlannedHunt>? hunts = null)
     {
+        Hunts = hunts ?? Array.Empty<PlannedHunt>();
         Withdrawals = withdrawals;
         ChestWithdrawals = chestWithdrawals;
         SubCrafts = subCrafts;
@@ -68,6 +70,9 @@ public sealed class MaterialPlan
 
     /// <summary>What to ask Demeter to gather; empty when the plan was made without it.</summary>
     public IReadOnlyList<PlannedGather> Gathers { get; }
+
+    /// <summary>What to ask Orion to hunt; empty when the plan was made without it.</summary>
+    public IReadOnlyList<PlannedHunt> Hunts { get; }
 
     public IReadOnlyList<MaterialShortfall> Shortfalls { get; }
 
@@ -99,6 +104,8 @@ public sealed class MaterialPlan
 ///     same safety rule, so gil is never spent towards a craft that cannot be finished either;
 ///   - gathering (Demeter) comes after vendors, for whatever they cannot cover (user, 2026-09-21:
 ///     "you can always gather it if you can't buy it"). No limit but the same safety rule;
+///   - hunting (Orion) comes after gathering, for what a mob drops and nothing above covers (user,
+///     2026-12-22: boar hide, fleece). Last because it is the one source that fights;
 ///   - the FC chest (when offered) comes right after the bags, then the retainers — both BEFORE
 ///     sub-crafting (the source order for paid accounts): an ingot a
 ///     retainer holds is withdrawn, not smelted again. The index can be stale; the trip judges by
@@ -116,23 +123,53 @@ public sealed class MaterialPlanner
     private readonly Func<RecipeInfo, bool> _canCraft;
     private readonly Func<uint, int> _held;
     private readonly Func<uint, string> _itemName;
+    private readonly Func<RecipeInfo, string>? _whyNotCraftable;
     private readonly Dictionary<uint, RecipeInfo?> _infoCache = new(); // sheet data: never changes in a session
 
     /// <param name="recipesFor">Every recipe that makes an item; empty when it cannot be crafted.</param>
     /// <param name="canCraft">This character could craft the recipe UNATTENDED: a gearset for the job, and the level for it.</param>
     /// <param name="held">How many of an item are in the bags, NQ + HQ (crystals included).</param>
+    /// <param name="whyNotCraftable">In words, why <paramref name="canCraft"/> said no to a recipe (no gearset, the level). Only for telling a person.</param>
     public MaterialPlanner(
         Func<uint, RecipeInfo?> recipeInfo,
         Func<uint, IReadOnlyList<RecipeOption>> recipesFor,
         Func<RecipeInfo, bool> canCraft,
         Func<uint, int> held,
-        Func<uint, string> itemName)
+        Func<uint, string> itemName,
+        Func<RecipeInfo, string>? whyNotCraftable = null)
     {
+        _whyNotCraftable = whyNotCraftable;
         _recipeInfo = recipeInfo;
         _recipesFor = recipesFor;
         _canCraft = canCraft;
         _held = held;
         _itemName = itemName;
+    }
+
+    /// <summary>
+    /// For an item that HAS a recipe this character cannot make: why, and what it is made from. Null for a raw
+    /// material and for anything it can craft. The plan names such an item as a shortfall like a raw one - it
+    /// never walks into a recipe nobody here can run - so without this a list says "not gatherable, not huntable"
+    /// of a Boar Leather (the user, 2026-12-23: "boar leather is from boar hide").
+    /// </summary>
+    public string? WhyNotCrafted(uint itemId)
+    {
+        RecipeInfo? first = null;
+        foreach (var option in _recipesFor(itemId))
+        {
+            if (Info(option.RecipeId) is not { } info)
+                continue;
+            if (_canCraft(info))
+                return null;
+
+            first ??= info;
+        }
+
+        if (first is not { } recipe)
+            return null;
+
+        var from = string.Join(", ", recipe.Inputs.Select(i => $"{i.Amount} × {_itemName(i.ItemId)}"));
+        return $"{_whyNotCraftable?.Invoke(recipe) ?? "this character cannot make its recipe"}; it is made from {from}";
     }
 
     /// <summary>How many times a recipe can be made right now, from the bags alone.</summary>
@@ -158,12 +195,13 @@ public sealed class MaterialPlanner
     /// gets that one by hand. The safety rule is for what the queue does by ITSELF and stays the default.
     /// <see cref="MaterialPlan.Achievable"/> is the same either way.
     /// </param>
+    /// <param name="hunting">Count Orion's hunter as a source - same caveat: only when it will really be asked.</param>
     public MaterialPlan Plan(
         IEnumerable<CraftListItem> entries, uint currentJob, IReadOnlyCollection<uint>? blockedRecipes = null,
         VendorSupply? vendors = null, GatherSupply? gathering = null, RetainerSupply? retainers = null, ChestSupply? chest = null,
-        bool wholeQueue = false)
+        bool wholeQueue = false, HuntSupply? hunting = null)
     {
-        var pass = new Pass(this, currentJob, blockedRecipes, vendors, gathering, retainers, chest);
+        var pass = new Pass(this, currentJob, blockedRecipes, vendors, gathering, retainers, chest, hunting);
         var achievable = new Dictionary<CraftListItem, int>();
 
         foreach (var entry in entries)
@@ -200,7 +238,7 @@ public sealed class MaterialPlanner
 
         return new MaterialPlan(
             pass.SubCrafts(), pass.Purchases(_itemName), pass.Gathers(_itemName), pass.Shortfalls(_itemName), pass.Withdrawals(_itemName),
-            pass.ChestWithdrawals(_itemName), achievable, pass.ShortOfGil);
+            pass.ChestWithdrawals(_itemName), achievable, pass.ShortOfGil, pass.Hunts(_itemName));
     }
 
     /// <summary>How many of an item are in the bags right now.</summary>
@@ -234,6 +272,7 @@ public sealed class MaterialPlanner
         private readonly IReadOnlyCollection<uint>? _blocked;
         private readonly VendorSupply? _vendors;
         private readonly GatherSupply? _gathering;
+        private readonly HuntSupply? _hunting;
         private readonly RetainerSupply? _retainers;
         private readonly ChestSupply? _chest;
         private readonly Dictionary<uint, int> _chestRead = new();
@@ -241,6 +280,7 @@ public sealed class MaterialPlanner
         private readonly Dictionary<uint, int> _retainerRead = new();
         private readonly Dictionary<uint, Dictionary<CraftListItem, int>> _withdrawals = new();
         private readonly Dictionary<uint, Dictionary<CraftListItem, int>> _gathers = new();
+        private readonly Dictionary<uint, Dictionary<CraftListItem, int>> _hunts = new();
         private readonly Dictionary<uint, int> _heldRead = new(); // one bag read per item per pass
         private readonly Dictionary<uint, (uint UnitPrice, Dictionary<CraftListItem, int> ByEntry)> _purchases = new();
         private readonly List<SubCraftTally> _subCrafts = new();
@@ -254,8 +294,9 @@ public sealed class MaterialPlanner
 
         public Pass(
             MaterialPlanner planner, uint currentJob, IReadOnlyCollection<uint>? blocked, VendorSupply? vendors, GatherSupply? gathering,
-            RetainerSupply? retainers, ChestSupply? chest)
+            RetainerSupply? retainers, ChestSupply? chest, HuntSupply? hunting)
         {
+            _hunting = hunting;
             _chest = chest;
             _planner = planner;
             _currentJob = currentJob;
@@ -319,6 +360,9 @@ public sealed class MaterialPlanner
 
         public IReadOnlyList<PlannedGather> Gathers(Func<uint, string> itemName)
             => _gathers.Select(g => new PlannedGather(g.Key, itemName(g.Key), g.Value.Values.Sum(), g.Value)).ToList();
+
+        public IReadOnlyList<PlannedHunt> Hunts(Func<uint, string> itemName)
+            => _hunts.Select(h => new PlannedHunt(h.Key, itemName(h.Key), h.Value.Values.Sum(), h.Value)).ToList();
 
         public IReadOnlyList<MaterialShortfall> Shortfalls(Func<uint, string> itemName)
             => _shortfalls.Select(s => new MaterialShortfall(s.Key, itemName(s.Key), s.Value.Values.Sum(), s.Value)).ToList();
@@ -402,6 +446,14 @@ public sealed class MaterialPlanner
                 {
                     if (record && entry != null)
                         Tally(_gathers, itemId, quantity, entry);
+                    return 0;
+                }
+
+                // ...or hunting: what a mob drops, when nothing above covers it.
+                if (_hunting?.CanHunt(itemId) == true)
+                {
+                    if (record && entry != null)
+                        Tally(_hunts, itemId, quantity, entry);
                     return 0;
                 }
 

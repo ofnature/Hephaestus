@@ -149,6 +149,7 @@ public sealed class QueueRun
     private readonly Dictionary<uint, string> _blockedWithdrawals = new(); // by item
     private readonly Dictionary<uint, string> _blockedPurchases = new(); // by item
     private readonly Dictionary<uint, string> _blockedGathers = new();   // by item
+    private readonly Dictionary<uint, string> _blockedHunts = new();     // by item
     private readonly Dictionary<(FetchKind, uint), int> _fetches = new();
     private FetchRequest? _fetch;
     private bool _sawFetchActive;
@@ -335,6 +336,7 @@ public sealed class QueueRun
         _blockedWithdrawals.Clear();
         _blockedPurchases.Clear();
         _blockedGathers.Clear();
+        _blockedHunts.Clear();
         _swept = false;
         _sweptChest = false;
         _fetches.Clear();
@@ -354,10 +356,10 @@ public sealed class QueueRun
         MaterialPlan? plan = null;
         if (Planning)
         {
-            var (vendors, gathering, retainers, chest) = Sources();
-            plan = _materials!.Plan(List!.Items, obs.CurrentJob, _blockedSubCrafts.Keys, vendors, gathering, retainers, chest);
+            var (vendors, gathering, retainers, chest, hunting) = Sources();
+            plan = _materials!.Plan(List!.Items, obs.CurrentJob, _blockedSubCrafts.Keys, vendors, gathering, retainers, chest, hunting: hunting);
 
-            // Materials first — chest, retainers, buy, then gather — so every sub-craft after them has what it needs.
+            // Materials first — chest, retainers, buy, gather, then hunt — so every sub-craft after them has what it needs.
             if (FetchFrom(plan) is { } request)
                 return Fetch(request, obs, now);
 
@@ -529,7 +531,7 @@ public sealed class QueueRun
     }
 
     /// <summary>The outside sources, minus what has already failed to arrive from each since the last start.</summary>
-    private (VendorSupply? Vendors, GatherSupply? Gathering, RetainerSupply? Retainers, ChestSupply? Chest) Sources()
+    private (VendorSupply? Vendors, GatherSupply? Gathering, RetainerSupply? Retainers, ChestSupply? Chest, HuntSupply? Hunting) Sources()
     {
         var sources = _sources?.Invoke();
         var chest = sources?.Chest is { } c
@@ -544,7 +546,10 @@ public sealed class QueueRun
         var gathering = sources?.Gathering is { } g
             ? new GatherSupply(id => !_blockedGathers.ContainsKey(id) && g.CanGather(id))
             : null;
-        return (vendors, gathering, retainers, chest);
+        var hunting = sources?.Hunting is { } h
+            ? new HuntSupply(id => !_blockedHunts.ContainsKey(id) && h.CanHunt(id))
+            : null;
+        return (vendors, gathering, retainers, chest, hunting);
     }
 
     /// <summary>Everything to buy, else everything to gather — each up to a bag count, sized from the whole list.</summary>
@@ -558,6 +563,8 @@ public sealed class QueueRun
             return new FetchRequest(FetchKind.Buy, plan.Purchases.Select(p => Item(p.ItemId, p.Name, p.Quantity)).ToList());
         if (plan.Gathers.Count > 0)
             return new FetchRequest(FetchKind.Gather, plan.Gathers.Select(g => Item(g.ItemId, g.Name, g.Quantity)).ToList());
+        if (plan.Hunts.Count > 0)
+            return new FetchRequest(FetchKind.Hunt, plan.Hunts.Select(h => Item(h.ItemId, h.Name, h.Quantity)).ToList());
         return null;
 
         FetchItem Item(uint itemId, string name, int quantity) => new(itemId, name, _materials!.Held(itemId) + quantity, quantity);
@@ -579,7 +586,7 @@ public sealed class QueueRun
             return QueueCommand.None; // replanned on the next tick, without them
         }
 
-        var what = request.Kind switch { FetchKind.ChestWithdraw => "take from the company chest", FetchKind.Withdraw => "withdraw", FetchKind.Buy => "buy", _ => "gather" };
+        var what = request.Kind switch { FetchKind.ChestWithdraw => "take from the company chest", FetchKind.Withdraw => "withdraw", FetchKind.Buy => "buy", FetchKind.Hunt => "hunt", _ => "gather" };
         if (obs.LogOpen)
         {
             if (++_closeAttempts > MaxCloseAttempts)
@@ -614,6 +621,7 @@ public sealed class QueueRun
             FetchKind.ChestWithdraw => request.Sweep ? $"Looking in the company chest for {names}" : $"Taking {names} from the company chest",
             FetchKind.Withdraw => request.Sweep ? $"Looking through unindexed retainers for {names}" : $"Withdrawing {names} from retainers",
             FetchKind.Buy => $"Buying {names}",
+            FetchKind.Hunt => $"Asking Orion to hunt {names}",
             _ => $"Asking Demeter to gather {names}",
         };
         return new QueueCommand(QueueCommandKind.Fetch, Fetch: request);
@@ -632,7 +640,7 @@ public sealed class QueueRun
         {
             _sawFetchActive = true;
             if (obs.FetchStatus.Length > 0)
-                Status = fetch.Kind switch { FetchKind.ChestWithdraw => "Company chest: ", FetchKind.Withdraw => "Retainers: ", FetchKind.Buy => "Buying materials: ", _ => "Gathering (Demeter): " } + obs.FetchStatus;
+                Status = fetch.Kind switch { FetchKind.ChestWithdraw => "Company chest: ", FetchKind.Withdraw => "Retainers: ", FetchKind.Buy => "Buying materials: ", FetchKind.Hunt => "Hunting (Orion): ", _ => "Gathering (Demeter): " } + obs.FetchStatus;
             return QueueCommand.None;
         }
 
@@ -658,6 +666,7 @@ public sealed class QueueRun
                         FetchKind.ChestWithdraw => "the chest trip would not start",
                         FetchKind.Withdraw => "the retainer trip would not start",
                         FetchKind.Buy => "the vendor trip would not start",
+                        FetchKind.Hunt => "Orion would not start hunting it",
                         _ => "Demeter would not start gathering it",
                     }
                 : obs.FetchNotes?.GetValueOrDefault(item.ItemId) is { Length: > 0 } note ? note
@@ -671,7 +680,7 @@ public sealed class QueueRun
     }
 
     private Dictionary<uint, string> Blocked(FetchKind kind)
-        => kind switch { FetchKind.ChestWithdraw => _blockedChest, FetchKind.Withdraw => _blockedWithdrawals, FetchKind.Buy => _blockedPurchases, _ => _blockedGathers };
+        => kind switch { FetchKind.ChestWithdraw => _blockedChest, FetchKind.Withdraw => _blockedWithdrawals, FetchKind.Buy => _blockedPurchases, FetchKind.Hunt => _blockedHunts, _ => _blockedGathers };
 
     /// <summary>
     /// The next intermediate that can be made NOW. Deepest first; among equally deep ones, the job we
@@ -716,6 +725,8 @@ public sealed class QueueRun
                 why.Add($"not bought: {notBought}");
             if (_blockedGathers.TryGetValue(s.ItemId, out var notGathered))
                 why.Add($"not gathered: {notGathered}");
+            if (_blockedHunts.TryGetValue(s.ItemId, out var notHunted))
+                why.Add($"not hunted: {notHunted}");
             return $"{s.ByEntry[item]} × {s.Name}" + (why.Count == 0 ? string.Empty : $" ({string.Join("; ", why)})");
         }).ToList();
 

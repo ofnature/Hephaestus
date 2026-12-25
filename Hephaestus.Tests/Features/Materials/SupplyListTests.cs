@@ -48,6 +48,55 @@ public class SupplyListTests
 
     private static CraftListItem Entry(uint recipeId, int quantity, int crafted = 0) => new() { RecipeId = recipeId, Quantity = quantity, Crafted = crafted };
 
+    /// <summary>
+    /// "boar leather is from boar hide" (user, 2026-12-23): a material that is itself a craft this character cannot
+    /// make is not a raw material nobody sells - the line says why it is not crafted and what it is made from.
+    /// </summary>
+    [Fact]
+    public void AMaterialThisCharacterCannotCraft_SaysWhy_AndWhatItIsMadeFrom()
+    {
+        var planner = new MaterialPlanner(
+            id => AllRecipes.Where(r => r.RecipeId == id).Select(r => (RecipeInfo?)r).FirstOrDefault(),
+            item => AllRecipes.Where(r => r.ResultItemId == item).Select(r => new RecipeOption(r.RecipeId, r.JobId)).ToList(),
+            recipe => recipe.JobId == Carpenter,
+            item => _held.GetValueOrDefault(item),
+            item => item switch { Ore => "Copper Ore", Shard => "Fire Shard", _ => $"item {item}" },
+            recipe => $"job {recipe.JobId} is level 5, the recipe needs 20");
+
+        var (_, gather) = SupplyList.Make(
+            planner, new[] { Entry(24, 1), Entry(25, 1) }, Carpenter, // a shield (2 ingots, a Blacksmith's) and a trophy (a rare drop)
+            new VendorSupply(_ => 0u, 100_000), new GatherSupply(item => item == Log),
+            id => AllRecipes.First(r => r.RecipeId == id).Name, _now);
+
+        var ingot = gather.Unobtainable.Single(l => l.ItemId == Ingot);
+        Assert.Equal("job 9 is level 5, the recipe needs 20; it is made from 3 × Copper Ore, 1 × Fire Shard", ingot.Why);
+        Assert.Null(gather.Unobtainable.Single(l => l.ItemId == RareDrop).Why); // a raw material: nothing to say
+        Assert.Null(planner.WhyNotCrafted(Lumber));                             // one it can make
+    }
+
+    /// <summary>
+    /// What a mob drops (user, 2026-12-22: boar hide, fleece) is on the gather list, marked: Orion hunts it, and it
+    /// is never in what goes to Demeter - one item Demeter cannot gather makes it refuse the whole request.
+    /// </summary>
+    [Fact]
+    public void WhatAMobDrops_IsOnTheGatherList_MarkedAsAHunt_AndKeptOutOfWhatDemeterIsSent()
+    {
+        var (_, gather) = SupplyList.Make(
+            Planner(), new[] { Entry(25, 2) }, Carpenter, // 2 trophies = 2 lumber (6 logs) + 2 rare drops
+            new VendorSupply(_ => 0u, 100_000),
+            new GatherSupply(item => item == Log),
+            id => AllRecipes.First(r => r.RecipeId == id).Name,
+            _now,
+            new HuntSupply(item => item == RareDrop));
+
+        Assert.Equal(new[] { (Log, false), (RareDrop, true) }, gather.Lines.Select(l => (l.ItemId, l.Hunt)));
+        Assert.Empty(gather.Unobtainable);
+        Assert.Equal(new[] { Log }, gather.Outstanding().Select(i => i.ItemId));
+        var hunt = Assert.Single(gather.OutstandingHunt());
+        Assert.Equal((RareDrop, 2), (hunt.ItemId, hunt.Target));
+        Assert.Equal(2, gather.OutstandingForFleet().Count); // another character may simply hold it
+    }
+
     [Fact]
     public void OnePlan_SplitsIntoABuyListAndAGatherList_NeverClaimingTheSameShortfallTwice()
     {
@@ -145,6 +194,22 @@ public class SupplyListTests
         _held[RareDrop] = 2;
         gather.RefreshBags(item => _held.GetValueOrDefault(item));
         Assert.True(rare.Done);
+    }
+
+    /// <summary>
+    /// "Ask the fleet" (2026-12-06) sends what is unobtainable HERE too: this character's gatherer decided what
+    /// counts as gatherable, and another character's may reach what this one cannot. Demeter is sent the lines only.
+    /// </summary>
+    [Fact]
+    public void AFleetRequest_AsksForWhatIsUnobtainableHereToo_ButNotForWhatIsHeld()
+    {
+        var (_, gather) = Make(Entry(25, 2));
+        Assert.Equal(new[] { Log }, gather.Outstanding().Select(i => i.ItemId));
+        Assert.Equal(new[] { (Log, 6), (RareDrop, 2) }, gather.OutstandingForFleet().Select(i => (i.ItemId, i.Quantity)));
+
+        _held[RareDrop] = 2;
+        gather.RefreshBags(item => _held.GetValueOrDefault(item));
+        Assert.Equal(new[] { Log }, gather.OutstandingForFleet().Select(i => i.ItemId));
     }
 
     /// <summary>
