@@ -22,14 +22,17 @@ public class HuntTripTests
         return trip;
     }
 
+    private void Step(HuntTrip trip)
+    {
+        _now = _now.AddSeconds(0.5);
+        _world.Advance();
+        trip.Tick(_now);
+    }
+
     private void RunToEnd(HuntTrip trip, int maxTicks = 2000)
     {
         for (var i = 0; i < maxTicks && trip.Active; i++)
-        {
-            _now = _now.AddSeconds(0.5);
-            _world.Advance();
-            trip.Tick(_now);
-        }
+            Step(trip);
 
         Assert.False(trip.Active, "the trip never ended");
     }
@@ -142,6 +145,45 @@ public class HuntTripTests
         Assert.False(trip.NeedsPerson);
     }
 
+    /// <summary>
+    /// 2026-12-27: the teleport after a hunt came to nothing (most likely hit while casting) and the character
+    /// stood 45 seconds in the field before the next try.
+    /// </summary>
+    [Fact]
+    public void ATeleportThatWasInterrupted_IsAskedForAgainWithinSeconds()
+    {
+        _world.Interrupted = 1;
+        var trip = StartTrip(Want(Hide, 6));
+        while (_world.Teleports.Count == 0) Step(trip);
+
+        var asked = _now;
+        RunToEnd(trip);
+
+        Assert.Equal(2, _world.Teleports.Count);
+        Assert.Equal(Town, _world.Territory);
+        Assert.InRange((_now - asked).TotalSeconds, 5, 15);
+    }
+
+    /// <summary>The cast, the loading screen and a fight are not "nothing happening": no second teleport on top.</summary>
+    [Fact]
+    public void ATeleportUnderWay_OrAFight_IsNotAskedAgain()
+    {
+        _world.TeleportsLand = false;
+        var trip = StartTrip(Want(Hide, 6));
+        while (_world.Teleports.Count == 0) Step(trip);
+
+        _world.Travelling = true;
+        for (var i = 0; i < 60; i++) Step(trip);
+        _world.Travelling = false;
+        _world.Fighting = true;
+        for (var i = 0; i < 60; i++) Step(trip);
+        Assert.Single(_world.Teleports);
+
+        _world.Fighting = false;
+        for (var i = 0; i < 10; i++) Step(trip); // five seconds of quiet: could still be the loading screen coming
+        Assert.Single(_world.Teleports);
+    }
+
     [Fact]
     public void Stop_StopsOrionsHunt()
     {
@@ -174,8 +216,12 @@ public class HuntTripTests
 
         public uint Territory { get; set; } = Field;
         public bool Dead { get; private set; }
-        public bool Ready => !Dead;
-        public bool Travelling => false;
+        public bool Fighting { get; set; }
+        public bool Ready => !Dead && !Fighting;
+        public bool Travelling { get; set; }
+
+        /// <summary>How many teleports come to nothing before one lands.</summary>
+        public int Interrupted { get; set; }
         public bool Hunting => _hunting != 0;
         public string HuntStatus { get; private set; } = string.Empty;
         public (uint AetheryteId, uint Territory)? Town => TownAetheryte is { } id ? (id, HuntTripTests.Town) : null;
@@ -217,7 +263,7 @@ public class HuntTripTests
         public bool Teleport(uint aetheryteId)
         {
             Teleports.Add(aetheryteId);
-            if (TeleportsLand)
+            if (TeleportsLand && Teleports.Count > Interrupted)
                 Territory = HuntTripTests.Town;
             return true;
         }

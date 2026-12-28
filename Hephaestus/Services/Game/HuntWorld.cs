@@ -14,9 +14,11 @@ public sealed class HuntWorld : IHuntWorld
     private readonly OrionHuntClient _orion;
     private readonly RetainerWorld _travel;
     private readonly ICondition _condition;
+    private readonly IPluginLog _log;
 
-    public HuntWorld(OrionHuntClient orion, RetainerWorld travel, ICondition condition)
+    public HuntWorld(OrionHuntClient orion, RetainerWorld travel, ICondition condition, IPluginLog log)
     {
+        _log = log;
         _orion = orion;
         _travel = travel;
         _condition = condition;
@@ -43,7 +45,12 @@ public sealed class HuntWorld : IHuntWorld
     public (uint AetheryteId, uint Territory)? Town
         => _travel.RouteToABell() is { } route ? (route.AetheryteId, route.Territory) : null;
 
-    public bool Teleport(uint aetheryteId) => _travel.Teleport(aetheryteId);
+    public bool Teleport(uint aetheryteId)
+    {
+        var taken = _travel.Teleport(aetheryteId);
+        _log.Information("Hephaestus: hunt over - teleporting back to town, aetheryte {0}{1}", aetheryteId, taken ? "" : " (Lifestream did not take it)");
+        return taken;
+    }
 
     public void AbortTravel() => _travel.AbortTravel();
 }

@@ -135,7 +135,8 @@ public class VendorTripTests
     public void AnInZoneAethernetShortcut_IsTaken_WhenTheWorldOffersOne()
     {
         _world.Stand(Aistan, Here, new Vector3(400, 0, 0), stocks: Ore);
-        _world.Shortcut = destination => destination.X > 300 ? new TravelRoute(0, Here, 77, Here) : null;
+        _world.ShardAt = Vector3.Zero;
+        _world.Shortcut = destination => destination.X > 300 ? new AethernetShortcut(Vector3.Zero, 77) : null;
         _world.HopLandsAt[77] = new Vector3(390, 0, 0);
 
         RunToEnd(StartTrip(Want(Ore, 3)));
@@ -144,6 +145,53 @@ public class VendorTripTests
         Assert.Empty(_world.Teleports);
         Assert.Equal(0, _world.Mounts); // 10 units left after the hop: not worth a mount
         Assert.Equal(3, _world.Bags[Ore]);
+    }
+
+    /// <summary>
+    /// Grakur, 2026-12-26: 245 yalms on foot between two merchants of the Steps of Thal, with a shard near each.
+    /// A hop is only taken from a shard, and the trip never went to one.
+    /// </summary>
+    [Fact]
+    public void AShortcut_IsWalkedToItsShard_WhenNotStandingAtOne()
+    {
+        _world.Stand(Aistan, Here, new Vector3(400, 0, 0), stocks: Ore);
+        _world.ShardAt = new Vector3(33, 0, 0);
+        _world.Shortcut = _ => new AethernetShortcut(new Vector3(33, 0, 0), 77);
+        _world.HopLandsAt[77] = new Vector3(390, 0, 0);
+
+        RunToEnd(StartTrip(Want(Ore, 3)));
+
+        Assert.Equal(new uint[] { 77 }, _world.Hops);
+        Assert.Equal(VendorTrip.ShardReach, Vector3.Distance(_world.Walks[0], new Vector3(33, 0, 0)));
+        Assert.Equal(3, _world.Bags[Ore]);
+    }
+
+    [Fact]
+    public void AShortcutWhoseShardIsNotReached_IsWalkedInstead()
+    {
+        _world.Stand(Aistan, Here, new Vector3(400, 0, 0), stocks: Ore);
+        _world.Shortcut = _ => new AethernetShortcut(new Vector3(33, 0, 0), 77); // and no shard there
+
+        RunToEnd(StartTrip(Want(Ore, 3)));
+
+        Assert.Empty(_world.Hops);
+        Assert.Equal(3, _world.Bags[Ore]);
+    }
+
+    /// <summary>A teleport lands at the city's aetheryte, a stop like any other: the rest of the way may be a hop.</summary>
+    [Fact]
+    public void AfterATeleportIntoTheZone_AShortcutIsTaken()
+    {
+        _world.Stand(Aistan, Thal, new Vector3(-34, 14, 96), stocks: Ore);
+        _world.Routes[Thal] = new TravelRoute(AetheryteId: 9, ArrivesIn: Thal, AethernetPlaceNameId: 0, Territory: Thal);
+        _world.ShardAt = new Vector3(500, 0, 500); // where the fake's teleport lands
+        _world.Shortcut = _ => new AethernetShortcut(new Vector3(500, 0, 500), 77);
+        _world.HopLandsAt[77] = new Vector3(-30, 14, 90);
+
+        RunToEnd(StartTrip(Want(Ore, target: 12)));
+
+        Assert.Equal(new[] { "teleport 9", "hop 77" }, _world.Travels);
+        Assert.Equal(12, _world.Bags[Ore]);
     }
 
     [Fact]
@@ -412,7 +460,11 @@ public class VendorTripTests
         public bool Mounted { get; private set; }
         public int Mounts { get; private set; }
         public int Dismounts { get; private set; }
-        public Func<Vector3, TravelRoute?> Shortcut { get; set; } = _ => null;
+        public Func<Vector3, AethernetShortcut?> Shortcut { get; set; } = _ => null;
+
+        /// <summary>The one shard there is, if any.</summary>
+        public Vector3? ShardAt { get; set; }
+        public bool AtAethernet => ShardAt is { } at && Vector3.Distance(PlayerPosition, at) <= 6f;
         public Dictionary<uint, Vector3> HopLandsAt { get; } = new();
         public bool PurchasesLand { get; set; } = true;
         public uint OpenShopId { get; private set; }
@@ -494,7 +546,7 @@ public class VendorTripTests
             Mounted = false;
         }
 
-        public TravelRoute? ShortcutTo(Vector3 destination) => Shortcut(destination);
+        public AethernetShortcut? ShortcutTo(Vector3 destination) => Shortcut(destination);
 
         public void AbortTravel()
         {

@@ -29,7 +29,7 @@ namespace Hephaestus;
 /// </summary>
 public sealed class HephaestusPlugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.2.4";
+    public const string PluginVersion = "0.2.5";
 
     private const string CommandName = "/hephaestus";
     private const string CommandAlias = "/heph";
@@ -64,6 +64,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
 
     // Buying (NPC vendors) and gathering (Demeter): the Buy/Gather List tabs, and the queue's own fetches.
     private readonly SupplyDesk _desk;
+    private readonly RetainerWorld _travel;
     private readonly RelayClient _relay;
     private readonly FleetGatherService _fleet;
 
@@ -168,12 +169,13 @@ public sealed class HephaestusPlugin : IDalamudPlugin
                 : $"{_jobs.Abbreviation(recipe.JobId)} is level {_jobs.LevelOf(recipe.JobId)}, the recipe needs {recipe.JobLevel}");
         var vendors = new VendorCatalog(dataManager, FFXIVClientStructs.FFXIV.Client.Game.QuestManager.IsQuestComplete, log);
         var vendorLocations = new VendorLocations(dataManager, log);
-        var travel = new TravelCatalog(dataManager, log);
+        var travel = new TravelCatalog(dataManager, vendorLocations, log);
         var nav = new NavClient(pluginInterface);
         var lifestream = new LifestreamClient(pluginInterface);
         var trip = new VendorTrip(new VendorWorld(
             clientState, gameGui, objectTable, condition, _craftingLog, vendors, vendorLocations, travel, nav, lifestream, log));
         var retainerWorld = new RetainerWorld(clientState, gameGui, objectTable, condition, _craftingLog, travel, nav, lifestream, log);
+        _travel = retainerWorld;
         var retainerTrip = new RetainerTrip(
             retainerWorld,
             holdersOf: HoldersOf,
@@ -185,7 +187,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         var demeter = new DemeterGatherClient(pluginInterface, log);
         // What a mob drops: Orion hunts it, and the trip brings the character back to town (a bell plaza) after.
         var orion = new OrionHuntClient(pluginInterface, log);
-        var huntTrip = new HuntTrip(new HuntWorld(orion, retainerWorld, condition));
+        var huntTrip = new HuntTrip(new HuntWorld(orion, retainerWorld, condition, log));
         _desk = new SupplyDesk(
             _materials, _characterQueue, () => _jobs.CurrentJob, vendors, () => _craftingLog.HeldInBags(GilItemId),
             demeter, orion, huntTrip, trip, retainerTrip, _retainers,
@@ -380,7 +382,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
     {
         _framework.Update -= OnFrameworkUpdate;
         _inventory.InventoryChangedRaw -= OnInventoryChanged;
-        _desk.StopAll(); // leave nobody walking or teleporting on a plugin that is gone
+        StopTrips(); // leave nobody walking or teleporting on a plugin that is gone
         _pluginInterface.UiBuilder.Draw -= _windowSystem.Draw;
         _pluginInterface.UiBuilder.OpenMainUi -= OpenMainWindow;
         _pluginInterface.UiBuilder.OpenConfigUi -= OpenMainWindow;
@@ -472,7 +474,9 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         var command = _queue.Tick(
             new QueueObservation(
                 _jobs.CurrentJob, _jobs.CanSwitch, _observation.LogOpen, _run.Active, _run.Completed, _run.HaltKind, _run.Status,
-                _desk.QueueFetchActive, _desk.QueueFetchNeedsPerson, _desk.QueueFetchStatus, _desk.QueueFetchNotes, _run.HaltReason),
+                _desk.QueueFetchActive, _desk.QueueFetchNeedsPerson, _desk.QueueFetchStatus, _desk.QueueFetchNotes, _run.HaltReason,
+                InTheField: _queue.Phase == QueuePhase.Selecting && _travel.AetheryteToCraftAt != null,
+                Travelling: _queue.GoingToAetheryte && _travel.Travelling),
             now);
 
         switch (command.Kind)
@@ -491,6 +495,10 @@ public sealed class HephaestusPlugin : IDalamudPlugin
                 break;
             case QueueCommandKind.Fetch when command.Fetch is { } request:
                 _desk.StartForQueue(request); // the queue judges it by the bags once it ends
+                break;
+            case QueueCommandKind.GoToAetheryte when _travel.AetheryteToCraftAt is { } aetheryte:
+                _log.Information("Hephaestus: out in the field - teleporting to aetheryte {0} to craft", aetheryte);
+                _travel.Teleport(aetheryte);
                 break;
         }
 
@@ -721,12 +729,20 @@ public sealed class HephaestusPlugin : IDalamudPlugin
         _stopAfterRun.Cancel("the queue was started");
     }
 
+    /// <summary>Every trip there is, the queue's own teleport to an aetheryte included.</summary>
+    private void StopTrips()
+    {
+        if (_queue.GoingToAetheryte)
+            _travel.AbortTravel();
+        _desk.StopAll();
+    }
+
     /// <summary>Stop the queue and whatever run it has going. Positions are kept; both can be resumed.</summary>
     private void StopEverything()
     {
+        StopTrips();
         _queue.Halt("stopped");
         _run.Halt("stopped");
-        _desk.StopAll();
         _jobChange.Cancel();
         _gearFloor.Drop(); // here too: a Stop and a fresh start can both land between two ticks
     }
@@ -776,7 +792,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
 
         _log.Information("Hephaestus: Stop from the plugin that asked ({0}) — handing the character back", _queue.Status);
         _run.Halt("stopped");
-        _desk.StopAll();
+        StopTrips();
         _queue.HandBack("stopped by the plugin that asked.", DateTime.UtcNow);
     }
 
@@ -803,7 +819,7 @@ public sealed class HephaestusPlugin : IDalamudPlugin
             case StopCommand.StopWork:
                 _queue.StopAfterCurrentCraft(StopAfterRunReason);
                 _run.StopAfterCraft(StopAfterRunReason);
-                _desk.StopAll(); // a trip is not a craft: it stops where it is, as the Stop button stops it
+                StopTrips(); // a trip is not a craft: it stops where it is, as the Stop button stops it
                 break;
             case StopCommand.CloseLog:
                 _craftingLog.CloseLog();

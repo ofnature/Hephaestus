@@ -130,6 +130,55 @@ public class QueueRunFetchTests
         Assert.Contains("Asking Demeter to gather 3 × Maple Log", queue.Status);
     }
 
+    /// <summary>Grakur, 2026-12-26: left crafting where the materials were fetched, and a monster ended the craft.</summary>
+    [Fact]
+    public void AfterGatheringInTheField_TheCraftWaitsForAnAetheryte()
+    {
+        _held[Ore] = 6;
+        var queue = Queue();
+        queue.Start(Shields(1), null);
+        Assert.Equal(FetchKind.Gather, Tick(queue, Obs()).Fetch!.Kind);
+        FetchEnds(queue, () => _held[Log] = 3);
+
+        var field = Obs() with { InTheField = true };
+        Assert.Equal(QueueCommand.None, Tick(queue, field with { CanSwitchJob = false })); // in a fight: no teleport
+        Assert.Equal(QueueCommandKind.GoToAetheryte, Tick(queue, field).Kind);
+        Assert.True(queue.GoingToAetheryte);
+        Assert.Equal(QueueCommand.None, Tick(queue, field with { Travelling = true }));    // casting
+        Assert.Equal(QueueCommand.None, Tick(queue, Obs() with { Travelling = true }));    // zoning
+
+        var next = Tick(queue, Obs());
+        Assert.True(next.Kind is QueueCommandKind.StartCraft or QueueCommandKind.SwitchJob, next.Kind.ToString());
+        Assert.False(queue.GoingToAetheryte);
+    }
+
+    [Fact]
+    public void ATeleportThatNeverLands_IsTriedThreeTimes_ThenCraftedWhereTheCharacterIs()
+    {
+        _held[Ore] = 6;
+        var queue = Queue();
+        queue.Start(Shields(1), null);
+        Tick(queue, Obs());
+        FetchEnds(queue, () => _held[Log] = 3);
+
+        var kinds = new List<QueueCommandKind>();
+        for (var i = 0; i < 60 && !kinds.Any(k => k is QueueCommandKind.StartCraft or QueueCommandKind.SwitchJob); i++)
+            kinds.Add(Tick(queue, Obs() with { InTheField = true }).Kind);
+        Assert.Equal(3, kinds.Count(k => k == QueueCommandKind.GoToAetheryte));
+        Assert.True(kinds[^1] is QueueCommandKind.StartCraft or QueueCommandKind.SwitchJob);
+    }
+
+    /// <summary>Nothing was fetched: the player chose where to craft, and stays there.</summary>
+    [Fact]
+    public void AListThatNeedsNoFetch_IsCraftedWhereThePlayerStands()
+    {
+        _held[Ingot] = 2;
+        _held[Lumber] = 1;
+        var queue = Queue();
+        queue.Start(Shields(1), null);
+        Assert.Equal(QueueCommandKind.StartCraft, Tick(queue, Obs() with { InTheField = true }).Kind);
+    }
+
     /// <summary>What a mob drops (user, 2026-12-22) is hunted last of all, by Orion - and one that comes back short is named.</summary>
     [Fact]
     public void WhatAMobDrops_IsHunted_AfterTheGathering_AndAHuntThatComesBackShortIsNamed()

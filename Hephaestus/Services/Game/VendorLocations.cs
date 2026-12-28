@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Dalamud.Plugin.Services;
 using Lumina.Data.Files;
 using Lumina.Data.Parsing.Layer;
+using Aetheryte = Lumina.Excel.Sheets.Aetheryte;
 using Level = Lumina.Excel.Sheets.Level;
 using TerritoryType = Lumina.Excel.Sheets.TerritoryType;
 
@@ -40,6 +41,10 @@ public readonly record struct NpcLocation(uint TerritoryId, Vector3 Position);
 /// positions are the game's own, with their height, and they differ from that list in four places (it has the
 /// Calamity salvagers and recompense officers of Limsa and Gridania in each other's city). Our own two sources
 /// win where they know an NPC. The probe: <c>.build/vendor-probe</c> (not in git).
+///
+/// ALSO READ: <c>planmap.lgb</c>, for the zones on an aethernet only (43 files, the largest 0.3 MB; the lot parsed
+/// in 0.1 s and 4 MB, out of process, 2026-12-26). It is where the aetherytes and shards stand: 105 of them, and no
+/// city shard has a position in the sheets. See <see cref="CrystalAt"/>.
 ///
 /// Built once, on a background task (0.6 s would hitch the game; it reads data files, no game
 /// state). Until it finishes, and if it fails, nothing is known — which reads as "same zone only".
@@ -99,6 +104,7 @@ public sealed class VendorLocations
     private readonly object _gate = new();
     private Task? _build;
     private volatile IReadOnlyDictionary<uint, NpcLocation>? _locations;
+    private volatile IReadOnlyDictionary<uint, Vector3>? _crystals;
 
     public VendorLocations(IDataManager data, IPluginLog log)
     {
@@ -119,6 +125,13 @@ public sealed class VendorLocations
         return _locations != null && _locations.TryGetValue(npcDataId, out var location) ? location : null;
     }
 
+    /// <summary>Where a city aetheryte or aethernet shard stands, by its Aetheryte row; null while loading, or when it has no crystal.</summary>
+    public Vector3? CrystalAt(uint aetheryteId)
+    {
+        EnsureStarted();
+        return _crystals != null && _crystals.TryGetValue(aetheryteId, out var at) ? at : null;
+    }
+
     /// <summary>Start loading, if it has not been. Safe to call every frame.</summary>
     public void EnsureStarted()
     {
@@ -137,6 +150,15 @@ public sealed class VendorLocations
 
     private void Build()
     {
+        try
+        {
+            _crystals = ReadCrystals();
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "Hephaestus: reading the aethernet shards failed — vendor trips walk across cities");
+        }
+
         var found = new Dictionary<uint, NpcLocation>();
         try
         {
@@ -186,5 +208,35 @@ public sealed class VendorLocations
         }
 
         _locations = found;
+    }
+
+    private Dictionary<uint, Vector3> ReadCrystals()
+    {
+        var crystals = new Dictionary<uint, Vector3>();
+        var zones = new HashSet<uint>();
+        foreach (var stop in _data.GetExcelSheet<Aetheryte>())
+        {
+            if (stop.AethernetGroup == 0 || !zones.Add(stop.Territory.RowId) || stop.Territory.ValueNullable is not { } zone)
+                continue;
+
+            var bg = zone.Bg.ExtractText();
+            var cut = bg.IndexOf("/level/", StringComparison.Ordinal);
+            if (cut < 0 || _data.GetFile<LgbFile>($"bg/{bg[..cut]}/level/planmap.lgb") is not { } layout)
+                continue;
+
+            foreach (var layer in layout.Layers)
+            {
+                foreach (var placed in layer.InstanceObjects)
+                {
+                    if (placed.AssetType != LayerEntryType.Aetheryte || placed.Object is not LayerCommon.AetheryteInstanceObject crystal)
+                        continue;
+
+                    var at = placed.Transform.Translation;
+                    crystals.TryAdd(crystal.ParentData.BaseId, new Vector3(at.X, at.Y, at.Z));
+                }
+            }
+        }
+
+        return crystals;
     }
 }

@@ -24,6 +24,8 @@ public readonly record struct RecipeInfo(
 /// <param name="FetchNeedsPerson">It ended on something only a person can fix (bags full).</param>
 /// <param name="FetchNotes">Why an item was not fetched, by item id, once it has ended.</param>
 /// <param name="RunHaltReason">Why the run stopped, in words (<see cref="CraftRun.HaltReason"/>).</param>
+/// <param name="InTheField">Out where monsters are, not in a city or at an aetheryte, and there is an aetheryte to teleport to.</param>
+/// <param name="Travelling">A teleport is under way.</param>
 public readonly record struct QueueObservation(
     uint CurrentJob,
     bool CanSwitchJob,
@@ -36,7 +38,9 @@ public readonly record struct QueueObservation(
     bool FetchNeedsPerson = false,
     string FetchStatus = "",
     IReadOnlyDictionary<uint, string>? FetchNotes = null,
-    string RunHaltReason = "");
+    string RunHaltReason = "",
+    bool InTheField = false,
+    bool Travelling = false);
 
 public enum QueueCommandKind
 {
@@ -54,6 +58,9 @@ public enum QueueCommandKind
 
     /// <summary>Go and get raw materials: buy them (<see cref="VendorTrip"/>) or have Demeter gather them.</summary>
     Fetch,
+
+    /// <summary>Teleport to the nearest aetheryte: a fetch ended out in the field, and crafting comes next.</summary>
+    GoToAetheryte,
 }
 
 public readonly record struct QueueCommand(QueueCommandKind Kind, uint JobId = 0, uint RecipeId = 0, int Count = 0, FetchRequest? Fetch = null)
@@ -107,6 +114,9 @@ public enum QueuePhase
 /// fetch; the queue judges it only by re-reading the bags. An item that did not arrive is struck off
 /// that source until the queue is next started, so the next plan tries the next source (gathering
 /// after a failed purchase) or names it as short — never a loop. Bags full pauses the queue.
+/// A fetch can end beside the last node, among monsters, and nobody fights for a character at the
+/// crafting log (user, 2026-12-26): the first craft after one is made at the nearest aetheryte. Only
+/// after a fetch — a list started by hand is crafted where the player stands.
 ///
 /// LEAVING (a list started with <c>leaveWhenDone</c> — another plugin asked for it): the caller takes
 /// the character back the moment the queue stops being active, and the crafting stance refuses every
@@ -138,6 +148,10 @@ public sealed class QueueRun
     public const int MaxSwitchAttempts = 3;
     public const int MaxCloseAttempts = 8;
 
+    /// <summary>Between tries at the teleport to an aetheryte; past the last, the craft is made where the character is.</summary>
+    public static readonly TimeSpan TeleportGap = TimeSpan.FromSeconds(20);
+    public const int MaxTeleports = 3;
+
     private readonly Func<uint, RecipeInfo?> _recipeInfo;
     private readonly Func<uint, bool> _hasGearsetFor;
     private readonly MaterialPlanner? _materials;
@@ -155,6 +169,9 @@ public sealed class QueueRun
     private bool _sawFetchActive;
     private bool _swept;
     private bool _sweptChest;
+    private bool _afield; // the last fetch may have ended among monsters
+    private int _teleports;
+    private DateTime _teleportedAt;
 
     private Action? _persist;
     private DateTime _nextCommandAt;
@@ -210,6 +227,9 @@ public sealed class QueueRun
     public string Status { get; private set; } = "Idle — the queue has not been started.";
 
     public bool Active => Phase != QueuePhase.Idle;
+
+    /// <summary>A teleport to an aetheryte was asked for and has not been seen to land.</summary>
+    public bool GoingToAetheryte => Active && _teleports > 0;
 
     /// <summary>Halted with work left: <see cref="Resume"/> carries on from the list's own progress.</summary>
     public bool CanResume => !Active && List != null && HasRunnable(List);
@@ -339,6 +359,8 @@ public sealed class QueueRun
         _blockedHunts.Clear();
         _swept = false;
         _sweptChest = false;
+        _afield = false;
+        _teleports = 0;
         _fetches.Clear();
         _fetch = null;
         _stopAfterCraft = null;
@@ -488,6 +510,9 @@ public sealed class QueueRun
         CurrentItem = entry;
         _subCraft = subCraft;
 
+        if (_afield && GetToSafety(obs, now) is { } going)
+            return going;
+
         if (info.JobId != obs.CurrentJob)
         {
             if (!_hasGearsetFor(info.JobId))
@@ -627,6 +652,27 @@ public sealed class QueueRun
         return new QueueCommand(QueueCommandKind.Fetch, Fetch: request);
     }
 
+    /// <summary>What to do this tick to be at an aetheryte before crafting; null once there, or when it cannot be done.</summary>
+    private QueueCommand? GetToSafety(in QueueObservation obs, DateTime now)
+    {
+        var waiting = _teleports > 0 && now - _teleportedAt < TeleportGap;
+        if (!obs.Travelling && (!obs.InTheField || (_teleports >= MaxTeleports && !waiting)))
+        {
+            _afield = false;
+            _teleports = 0;
+            return null;
+        }
+
+        _nextCommandAt = now + CommandPacing; // every pass replans: not once a frame while we wait
+        Status = "Going to the nearest aetheryte to craft";
+        if (obs.Travelling || waiting || !obs.CanSwitchJob) // not free: in a fight, say
+            return QueueCommand.None;
+
+        _teleports++;
+        _teleportedAt = now;
+        return new QueueCommand(QueueCommandKind.GoToAetheryte);
+    }
+
     /// <summary>The fetch, judged by the bags — never by what the fetcher says about itself.</summary>
     private QueueCommand TickFetching(in QueueObservation obs, DateTime now)
     {
@@ -649,6 +695,8 @@ public sealed class QueueRun
             return QueueCommand.None;
 
         _fetch = null;
+        if (_sawFetchActive)
+            _afield = fetch.Kind is FetchKind.Gather or FetchKind.Buy or FetchKind.Hunt;
         if (_sawFetchActive && obs.FetchNeedsPerson)
         {
             Halt(obs.FetchStatus.Length > 0 ? obs.FetchStatus : "fetching materials needs you");

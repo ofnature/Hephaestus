@@ -15,6 +15,9 @@ public readonly record struct Seller(uint NpcDataId, uint ShopId);
 /// <param name="Territory">Where the route ends.</param>
 public readonly record struct TravelRoute(uint AetheryteId, uint ArrivesIn, uint AethernetPlaceNameId, uint Territory);
 
+/// <summary>A hop inside one zone's aethernet: the shard to walk to, and the stop to hop to from it.</summary>
+public readonly record struct AethernetShortcut(Vector3 BoardAt, uint PlaceNameId);
+
 /// <summary>
 /// Everything a vendor trip reads from and does to the game — the one seam, so the trip itself is
 /// pure and tested (Odysseus's IStepWorld pattern). The adapter is Services/Game/VendorWorld.
@@ -82,8 +85,11 @@ public interface IVendorWorld
 
     void Dismount();
 
-    /// <summary>A hop across THIS zone's aethernet that beats walking to the point; null = just walk.</summary>
-    TravelRoute? ShortcutTo(Vector3 destination);
+    /// <summary>A hop across THIS zone's aethernet that beats walking to the point, the walk to its shard included; null = just walk.</summary>
+    AethernetShortcut? ShortcutTo(Vector3 destination);
+
+    /// <summary>Standing at an aetheryte or shard, the only place Lifestream takes a hop from.</summary>
+    bool AtAethernet { get; }
 
     bool OpenShop(uint npcDataId, uint shopId);
 
@@ -164,12 +170,16 @@ public sealed class VendorTrip
     public static readonly TimeSpan DismountWait = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan ShortcutGrace = TimeSpan.FromSeconds(3);
 
+    /// <summary>How near a shard the walk to it is asked to end (Odysseus's measured value: Lifestream counts it as the one you are at).</summary>
+    public const float ShardReach = 2.5f;
+
     private enum Step
     {
         Idle,
         Choosing,
         Teleporting,
         Hopping,
+        ToShard,
         Shortcut,
         Mounting,
         Walking,
@@ -195,6 +205,7 @@ public sealed class VendorTrip
     private Seller _seller;
     private Vector3 _destination;
     private TravelRoute? _route;
+    private AethernetShortcut _shortcut;
 
     private int _itemIndex;
     private int _heldBeforeBuy = -1;
@@ -259,6 +270,9 @@ public sealed class VendorTrip
                 break;
             case Step.Hopping:
                 TickTravel(now, hop: true);
+                break;
+            case Step.ToShard:
+                TickToShard(now);
                 break;
             case Step.Shortcut:
                 TickShortcut(now);
@@ -343,11 +357,21 @@ public sealed class VendorTrip
             Status = $"Travelling to a vendor for {names}";
             Enter(route.AetheryteId != 0 ? Step.Teleporting : Step.Hopping, now);
         }
-        else if (_world.ShortcutTo(_destination) is { } shortcut)
+        else
         {
-            _route = shortcut;
+            EnterZoneCrossing(now);
+        }
+    }
+
+    /// <summary>In the seller's zone: across it by its aethernet where that is quicker, else straight to them.</summary>
+    private void EnterZoneCrossing(DateTime now)
+    {
+        var names = string.Join(", ", _stopItems.Select(i => i.Name));
+        if (_world.ShortcutTo(_destination) is { } shortcut)
+        {
+            _shortcut = shortcut;
             Status = $"Taking the aethernet towards a vendor for {names}";
-            Enter(Step.Shortcut, now);
+            Enter(Step.ToShard, now);
         }
         else
         {
@@ -447,10 +471,12 @@ public sealed class VendorTrip
         // if (_world.Territory == arrivesIn && _world.Ready && !_world.Travelling)
         if (!teleportOwed && _world.Territory == arrivesIn && _world.Ready && !_world.Travelling)
         {
-            if (!hop && route.AethernetPlaceNameId != 0)
+            if (hop)
+                EnterApproach(now); // landed at the stop nearest the seller
+            else if (route.AethernetPlaceNameId != 0)
                 Enter(Step.Hopping, now);
             else
-                EnterApproach(now);
+                EnterZoneCrossing(now);
             return;
         }
 
@@ -501,7 +527,43 @@ public sealed class VendorTrip
     }
 
     /// <summary>
-    /// An in-zone aethernet hop (Lifestream walks to the nearest shard and uses it). Arrival cannot be
+    /// To the shard a hop starts from. Grakur walked 245 yalms between two merchants of the Steps of Thal
+    /// (2026-12-26) with a shard 33 from the one and another 59 from the other: a hop was only looked at when
+    /// already standing at a shard. One that is not reached costs nothing more: the trip walks from there.
+    /// </summary>
+    private void TickToShard(DateTime now)
+    {
+        if (!_world.AtAethernet)
+        {
+            var walking = _world.Walking || now - _issuedAt < WalkGrace;
+            if (_issuedAt == default)
+            {
+                _issuedAt = now;
+                _world.WalkTo(_shortcut.BoardAt, ShardReach);
+            }
+            else if (!walking || now - _stepStarted > WalkTimeout)
+            {
+                _world.StopWalking();
+                EnterApproach(now);
+            }
+
+            return;
+        }
+
+        _world.StopWalking();
+        if (!_world.Mounted || now - _stepStarted > WalkTimeout)
+        {
+            Enter(Step.Shortcut, now);
+        }
+        else if (now >= _nextActionAt)
+        {
+            _nextActionAt = now + Pacing;
+            _world.Dismount(); // a shard is not used from the saddle
+        }
+    }
+
+    /// <summary>
+    /// An in-zone aethernet hop, from the shard the character stands at. Arrival cannot be
     /// read from the territory, so: give it a moment to begin, wait while it is under way, then walk
     /// from wherever that left us. A hop Lifestream refused simply means a longer walk.
     /// </summary>
@@ -510,7 +572,7 @@ public sealed class VendorTrip
         if (_issuedAt == default)
         {
             _issuedAt = now;
-            _world.AethernetHop(_route!.Value.AethernetPlaceNameId);
+            _world.AethernetHop(_shortcut.PlaceNameId);
             return;
         }
 
@@ -520,7 +582,6 @@ public sealed class VendorTrip
         if (_world.Travelling && now - _issuedAt < HopTimeout)
             return;
 
-        _route = null;
         EnterApproach(now);
     }
 

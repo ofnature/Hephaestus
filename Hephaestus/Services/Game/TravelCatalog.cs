@@ -21,13 +21,15 @@ namespace Hephaestus.Services.Game;
 public sealed unsafe class TravelCatalog
 {
     private readonly IDataManager _data;
+    private readonly VendorLocations _locations;
     private readonly IPluginLog _log;
     private List<Row>? _rows;
     private Dictionary<uint, byte>? _groupByTerritory;
 
-    public TravelCatalog(IDataManager data, IPluginLog log)
+    public TravelCatalog(IDataManager data, VendorLocations locations, IPluginLog log)
     {
         _data = data;
+        _locations = locations;
         _log = log;
     }
 
@@ -45,6 +47,7 @@ public sealed unsafe class TravelCatalog
 
         Row? direct = null;
         Row? shard = null;
+        var shardAttuned = false;
         foreach (var row in _rows!)
         {
             if (row.Territory != territory)
@@ -55,9 +58,12 @@ public sealed unsafe class TravelCatalog
                 if (Attuned(row.Id) && Closer(row, direct, near))
                     direct = row;
             }
-            else if (row.PlaceNameId != 0 && Closer(row, shard, near))
+            else if (row.PlaceNameId != 0)
             {
-                shard = row;
+                // The nearest attuned one (a hop to any other is refused); the nearest of all when none is.
+                var attuned = Attuned(row.Id);
+                if (shard == null || (attuned && !shardAttuned) || (attuned == shardAttuned && Closer(row, shard, near)))
+                    (shard, shardAttuned) = (row, attuned);
             }
         }
 
@@ -81,6 +87,37 @@ public sealed unsafe class TravelCatalog
         return null;
     }
 
+    /// <summary>The attuned aetheryte nearest a spot in its zone, or null when the zone has none.</summary>
+    public uint? NearestAttuned(uint territory, Vector3 near)
+    {
+        EnsureLoaded();
+        Row? best = null;
+        foreach (var row in _rows!)
+        {
+            if (row.IsAetheryte && row.Territory == territory && Attuned(row.Id) && Closer(row, best, near))
+                best = row;
+        }
+
+        return best?.Id;
+    }
+
+    /// <summary>Where the game shows the rest icon: a city, or the camp around an aetheryte. True when it cannot be read.</summary>
+    public static bool InSanctuary
+    {
+        get
+        {
+            try
+            {
+                var info = TerritoryInfo.Instance();
+                return info == null || info->InSanctuary;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+    }
+
     /// <summary>What an in-zone hop costs in walking terms: reaching the shard, the loading screen, the menu.</summary>
     private const float HopCost = 30f;
 
@@ -91,23 +128,25 @@ public sealed unsafe class TravelCatalog
     /// A hop across THIS zone's aethernet, for a vendor far away but near a shard: the walk to the
     /// nearest shard here plus the walk from the shard by them must beat the direct walk by a margin
     /// worth a loading screen (GBR's VendorNavigator does the same sum). Null = just walk.
+    /// Only stops with a crystal count: a city gate or an Airship Landing cannot be hopped from.
     /// </summary>
-    public TravelRoute? HopWithin(uint territory, Vector3 from, Vector3 to)
+    public AethernetShortcut? HopWithin(uint territory, Vector3 from, Vector3 to)
     {
         EnsureLoaded();
 
         Row? nearFrom = null;
         Row? nearTo = null;
+        var boardAt = Vector3.Zero;
         var fromDistance = float.MaxValue;
         var toDistance = float.MaxValue;
         foreach (var row in _rows!)
         {
-            if (row.Territory != territory || row.PlaceNameId == 0 || row.Position is not { } at)
+            if (row.Territory != territory || row.PlaceNameId == 0 || _locations.CrystalAt(row.Id) is not { } at || !Attuned(row.Id))
                 continue;
 
             var df = Vector3.Distance(at, from);
             if (df < fromDistance)
-                (nearFrom, fromDistance) = (row, df);
+                (nearFrom, fromDistance, boardAt) = (row, df, at);
             var dt = Vector3.Distance(at, to);
             if (dt < toDistance)
                 (nearTo, toDistance) = (row, dt);
@@ -118,17 +157,20 @@ public sealed unsafe class TravelCatalog
 
         var direct = Vector3.Distance(from, to);
         return fromDistance + toDistance + HopCost + MinSavings <= direct
-            ? new TravelRoute(0, territory, nearTo.PlaceNameId, territory)
+            ? new AethernetShortcut(boardAt, nearTo.PlaceNameId)
             : null;
     }
 
-    private static bool Closer(Row row, Row? best, Vector3 near)
+    /// <summary>Where a stop is: its crystal, else its Level row - which no city shard has.</summary>
+    private Vector3? PlaceOf(Row row) => _locations.CrystalAt(row.Id) ?? row.Position;
+
+    private bool Closer(Row row, Row? best, Vector3 near)
     {
         if (best == null)
             return true;
 
-        var mine = row.Position is { } a ? Vector3.Distance(a, near) : float.MaxValue;
-        var theirs = best.Position is { } b ? Vector3.Distance(b, near) : float.MaxValue;
+        var mine = PlaceOf(row) is { } a ? Vector3.Distance(a, near) : float.MaxValue;
+        var theirs = PlaceOf(best) is { } b ? Vector3.Distance(b, near) : float.MaxValue;
         return mine < theirs;
     }
 

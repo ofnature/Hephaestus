@@ -220,10 +220,9 @@ public sealed unsafe class VendorWorld : IVendorWorld
         }
     }
 
-    // [SUPERSEDED 2026-12-20 — a hop is only taken from an aetheryte or shard (see LifestreamClient.AethernetHop)]
-    // public TravelRoute? ShortcutTo(Vector3 destination) => _travel.HopWithin(Territory, PlayerPosition, destination);
-    public TravelRoute? ShortcutTo(Vector3 destination)
-        => _lifestream.AtAethernet ? _travel.HopWithin(Territory, PlayerPosition, destination) : null;
+    public AethernetShortcut? ShortcutTo(Vector3 destination) => _travel.HopWithin(Territory, PlayerPosition, destination);
+
+    public bool AtAethernet => _lifestream.AtAethernet;
 
     /// <summary>Called once a second until the shop is open, so each call deals with whatever is on screen now.</summary>
     public bool OpenShop(uint npcDataId, uint shopId)

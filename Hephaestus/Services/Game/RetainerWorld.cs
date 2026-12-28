@@ -144,6 +144,11 @@ public sealed unsafe class RetainerWorld : IRetainerWorld
         return null;
     }
 
+    /// <summary>The aetheryte to craft at, out in the field: the zone's nearest, else a city's. Null in a safe place, or with no way there.</summary>
+    public uint? AetheryteToCraftAt
+        => TravelCatalog.InSanctuary || !_lifestream.Loaded ? null
+            : _travel.NearestAttuned(Territory, PlayerPosition) ?? RouteToABell()?.AetheryteId;
+
     public bool Teleport(uint aetheryteId) => _lifestream.Teleport(aetheryteId);
 
     public bool AethernetHop(uint placeNameId) => _lifestream.AethernetHop(placeNameId);

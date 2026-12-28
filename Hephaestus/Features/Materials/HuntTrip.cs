@@ -61,8 +61,19 @@ public interface IHuntWorld
 public sealed class HuntTrip
 {
     public static readonly TimeSpan PollEvery = TimeSpan.FromSeconds(1);
-    public static readonly TimeSpan TeleportTimeout = TimeSpan.FromSeconds(45);
-    public const int MaxAttempts = 3;
+
+    /// <summary>The way back to town is given up on after this long, however it went.</summary>
+    public static readonly TimeSpan GiveUpAfter = TimeSpan.FromSeconds(135);
+
+    /// <summary>
+    /// A teleport asked for with nothing happening for this long came to nothing (hit while casting, say) and
+    /// is asked for again. UNBROKEN quiet, counted from when things went quiet: the moment between the cast and
+    /// the loading screen is not a failure. It used to be 45 seconds from the asking, spent standing in the
+    /// field (Grakur, 2026-12-27).
+    /// </summary>
+    public static readonly TimeSpan RetryAfter = TimeSpan.FromSeconds(8);
+
+    public const int MaxAttempts = 6;
 
     private enum Step
     {
@@ -80,7 +91,7 @@ public sealed class HuntTrip
     private bool _went;
     private DateTime _nextPoll;
     private DateTime _stepStarted;
-    private DateTime _issuedAt;
+    private DateTime _quietSince;
     private int _attempts;
     private (uint AetheryteId, uint Territory) _town;
 
@@ -214,7 +225,7 @@ public sealed class HuntTrip
         _town = town;
         _step = Step.Leaving;
         _stepStarted = now;
-        _issuedAt = default;
+        _quietSince = default;
         _attempts = 0;
         Status = "Hunt over — going back to town";
     }
@@ -235,15 +246,21 @@ public sealed class HuntTrip
             return;
         }
 
-        if (now - _stepStarted > TeleportTimeout * MaxAttempts)
+        if (now - _stepStarted > GiveUpAfter)
         {
             _world.AbortTravel();
             Finish("the teleport back to town never landed — still where the hunt ended");
             return;
         }
 
-        // Under way, still in a fight, or asked and not yet due for another try.
-        if (_world.Travelling || !_world.Ready || (_issuedAt != default && now - _issuedAt < TeleportTimeout))
+        // Under way, or still in a fight.
+        if (_world.Travelling || !_world.Ready)
+        {
+            _quietSince = now;
+            return;
+        }
+
+        if (_attempts > 0 && now - _quietSince < RetryAfter)
             return;
 
         if (_attempts >= MaxAttempts)
@@ -253,7 +270,7 @@ public sealed class HuntTrip
         }
 
         _attempts++;
-        _issuedAt = now;
+        _quietSince = now;
         _world.Teleport(_town.AetheryteId);
     }
 
